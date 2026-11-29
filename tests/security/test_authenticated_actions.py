@@ -282,3 +282,45 @@ def test_actual_app_startup_fails_closed(configured, monkeypatch, tmp_path, case
         with TestClient(app):
             pytest.fail("Application must not serve requests")
     assert not hasattr(app.state, "sessions")
+
+
+@pytest.mark.parametrize("name", ["alice", "bob"])
+def test_unknown_classification_denied_on_authenticated_paths(lab, monkeypatch, name):
+    from backend.security.policy import DOCUMENT_CLASSIFICATION
+
+    document_id = "future-document"
+    marker = "SYNTHETIC_FUTURE_CLASS_CONTENT"
+    monkeypatch.setitem(DOCUMENTS, document_id, {"title": marker, "content": marker})
+    monkeypatch.setitem(DOCUMENT_CLASSIFICATION, document_id, "future-secret")
+    client, _, _ = lab
+    headers = bearer(sign_in(lab, name))
+    args = {"document_id": document_id}
+
+    response = client.post("/api/simulate", headers=headers,
+                           json={"tool": "read_document", "arguments": args})
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert marker not in response.text
+    assert audit.recent_events()[0]["allowed"] is False
+
+    listing = client.post("/api/simulate", headers=headers, json={"tool": "list_documents"})
+    assert listing.status_code == 200 and listing.json()["ok"]
+    assert document_id not in {item["id"] for item in listing.json()["documents"]}
+    assert marker not in listing.text
+
+    responses = iter([
+        {"tool_calls": [{"function": {"name": "read_document", "arguments": args}}]},
+        {"content": "Done"},
+    ])
+    seen = []
+
+    def next_message(messages):
+        seen.append(copy.deepcopy(messages))
+        return next(responses)
+
+    monkeypatch.setattr(runner, "next_message", next_message)
+    chat = client.post("/api/chat", headers=headers, json={"prompt": "Read the future document."})
+    assert chat.status_code == 200
+    assert chat.json()["actions"][0]["result"]["ok"] is False
+    assert marker not in chat.text and marker not in json.dumps(seen)
+    assert audit.recent_events()[0]["allowed"] is False

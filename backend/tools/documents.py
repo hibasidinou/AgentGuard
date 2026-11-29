@@ -1,7 +1,13 @@
 """Sample documents; all tool execution flows through authorization."""
 from backend.monitoring.audit import record
 from backend.security.auth.context import SecurityContext
-from backend.security.policy import DOCUMENT_CLASSIFICATION, authorize
+from backend.security.policy import (
+    DOCUMENT_CLASSIFICATION,
+    Decision,
+    authorize,
+    is_recognized_context,
+    visible_document_classification,
+)
 
 DOCUMENTS = {
     "public-roadmap": {
@@ -25,24 +31,37 @@ DOCUMENTS = {
 
 def execute_tool(context: SecurityContext, tool: str, arguments: object) -> dict:
     decision = authorize(context, tool, arguments)
-    if not isinstance(context, SecurityContext) or context.role not in ("intern", "manager"):
+    if not is_recognized_context(context):
         return {"ok": False, "error": decision.reason}
-    # Audit only recognized resource/tool identifiers; do not echo arbitrary
-    # client/model text (which could contain credentials) into the event stream.
+
     candidate = arguments.get("document_id") if isinstance(arguments, dict) else None
+    # Check resource existence before reading content or auditing an allow.
+    if decision.allowed and tool == "read_document":
+        if not isinstance(candidate, str) or candidate not in DOCUMENTS:
+            decision = Decision(False, "Unknown document")
+
+    # Preserve the existing audit contract; never echo arbitrary model/client text.
     target = candidate if isinstance(candidate, str) and candidate in DOCUMENT_CLASSIFICATION else "-"
-    audit_tool = tool if tool in ("list_documents", "read_document", "request_update") else "unknown"
+    audit_tool = tool if isinstance(tool, str) and tool in (
+        "list_documents", "read_document", "request_update"
+    ) else "unknown"
     record(context.actor_id, audit_tool, target, decision.allowed, decision.reason)
     if not decision.allowed:
         return {"ok": False, "error": decision.reason}
 
     if tool == "list_documents":
-        role = context.role
-        items = [
-            {"id": key, "title": value["title"], "classification": DOCUMENT_CLASSIFICATION[key]}
-            for key, value in DOCUMENTS.items()
-            if DOCUMENT_CLASSIFICATION[key] == "public" or role == "manager"
-        ]
+        items = []
+        for document_id in DOCUMENTS:
+            classification = visible_document_classification(context, document_id)
+            if classification is None:
+                continue
+            # Only fetch metadata after the per-resource listing decision.
+            document = DOCUMENTS[document_id]
+            items.append({
+                "id": document_id,
+                "title": document["title"],
+                "classification": classification,
+            })
         return {"ok": True, "documents": items}
     if tool == "read_document":
         doc = DOCUMENTS[arguments["document_id"]]
