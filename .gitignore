@@ -228,3 +228,13 @@ data/*.sqlite3-*
 # Local environment files
 .env.*
 !.env.example
+
+# AgentGuard (AG-12): generated data, logs and dependencies
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+logs/
+node_modules/

@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.runner import run_agent
+from backend.config import CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS
 from backend.monitoring.audit import alerts, recent_events
 from backend.security.auth.http import (
     AuthenticatedContext, initialize_auth, sanitized_validation_error,
@@ -25,7 +26,7 @@ class SimulateRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    prompt: str = Field(min_length=1, max_length=3000)
+    prompt: str = Field(min_length=1, max_length=CHAT_PROMPT_MAX_LENGTH)
 
 
 @asynccontextmanager
@@ -43,7 +44,7 @@ def create_app() -> FastAPI:
     application = FastAPI(title="AgentGuard API", version="0.1.0", lifespan=lifespan)
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_origins=list(CORS_ALLOWED_ORIGINS),
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
     )
