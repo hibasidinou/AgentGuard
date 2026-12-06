@@ -16,7 +16,7 @@ The figure (labels in French, reused in the report) shows the target pipeline: t
 | 3 | Agent + Qwen3 (Ollama) | `backend/agent/` | AG-16, AG-19 | Mounir | Bounded runner (3 turns, 3 calls per turn); final loop pending |
 | 4 | Proposed tool call | validation in `backend/security/` | AG-30 | Hiba | Untrusted; strict per-tool validation pending |
 | 5 | Security Gateway (C1, C2, C4) | `backend/security/` | AG-27, AG-28, AG-30, AG-31 | Hiba | Partial: `execute_tool` then `authorize`; `authorize_and_execute()` pending |
-| 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents in memory; move to `data/documents/` pending |
+| 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents versioned in `data/documents/` (Alpha public, Beta confidential), loaded at startup; execution still via `execute_tool` |
 | 7 | Journal (C6) | `backend/monitoring/` | AG-36, AG-37 | Malak | In memory; SQLite pending |
 | 8 | Alerts A1 to A4 | `backend/monitoring/` | AG-38, AG-39 | Malak | Repeated-denial alert only |
 | 9 | Dashboard | `frontend/` | AG-41 to AG-44 | Malak | First version |
@@ -38,7 +38,7 @@ Login, me and logout share the server-owned session service initialized in FastA
 - Monitoring currently exposes global actor/decision metadata without authentication. No real data; UI login is not an access-control boundary for this feed.
 
 ## Demo-only assumptions
-- Alice = intern, Bob = manager at provisioning. Passwords are hashed; users/sessions persist in SQLite; documents and audit logs are in memory.
+- Alice = intern, Bob = manager at provisioning. Passwords are hashed; users/sessions persist in SQLite; documents are loaded from `data/documents/` into memory and audit logs are in memory.
 - `request_update` is intentionally denied until a human approval workflow exists.
 - The bounded agent loop executes at most 3 model turns and 3 tool calls per turn.
 - The existing `execute_tool` / `authorize` path is not yet the final `authorize_and_execute()` gateway (AG-27). AG-26 owns the full RBAC matrix; AG-30 owns strict tool arguments; AG-31 owns approval; AG-37 owns persistent audit.
