@@ -175,8 +175,63 @@ Le ticket de la tâche Tk est AG-(k+7). Les sous-tâches ont leurs propres clés
 | Sprint 2 — Protection et supervision | à recaler | Validations, approbation, scénarios d'attaque, SQLite, alertes, dashboard. Gel des fonctionnalités en fin de sprint. |
 | Sprint 3 — Mesures et soutenance | à recaler | Mesures, intégration, rapport, vidéo, slides. |
 
-## 11. Suivi des versions
+## 11. Stack technique et arborescence (AG-11)
+
+Stack fermée : un seul outil par besoin. Aucune dépendance n'est ajoutée sans validation de l'équipe.
+
+### 11.1 Versions figées
+
+| Composant | Outil | Version figée | Où elle est figée |
+|---|---|---|---|
+| Langage backend | Python | 3.11 ou plus (CI en 3.11, essais locaux en 3.12.7) | `.github/workflows/ci.yml` |
+| API | FastAPI | 0.165.2 | `requirements.txt` |
+| Validation | Pydantic | 2.14.4 | `requirements.txt` |
+| Serveur | Uvicorn | 0.55.0 | `requirements.txt` |
+| Client HTTP | HTTPX | 0.29.0 | `requirements.txt` |
+| Tests backend | Pytest | 9.2.0 | `requirements.txt` |
+| Mots de passe | argon2-cffi (Argon2id) | 25.1.0 | `requirements.txt` |
+| Jetons | PyJWT (HS256) | 2.13.0 | `requirements.txt` |
+| Base de données | SQLite (module `sqlite3` de Python) | 3.45.3 avec Python 3.12.7 | fournie par Python |
+| Frontend | React et React DOM | 19.1.10 | `frontend/package.json`, `frontend/package-lock.json` |
+| Outil de build | Vite | 6.4.6 | `frontend/package.json`, `frontend/package-lock.json` |
+| Exécution frontend | Node.js | 22 ou plus (essais avec 24.14.0 et npm 11.9.0) | champ `engines` de `frontend/package.json` |
+| LLM local | Ollama + Qwen3 | `qwen3:1.7b` par défaut ; version d'Ollama et empreinte du modèle à noter dans AG-15 | `.env.example` |
+| Versionnement et CI | GitHub, GitHub Actions | tests backend uniquement | `.github/workflows/ci.yml` |
+
+Machine de référence pour les tests de niveau B : 16 Go de RAM, CPU.
+
+Règles de gel :
+- Les dépendances directes Python sont figées avec `==`. Les dépendances indirectes (par exemple Starlette) ne sont pas verrouillées : c'est une limite connue.
+- Les dépendances du frontend, directes et indirectes, sont verrouillées par `package-lock.json`. On installe avec `npm install` (ou `npm ci` pour une installation identique).
+- Toute montée de version passe par une Pull Request relue, avec les tests exécutés.
+
+### 11.2 Arborescence et responsables
+
+Chacun ne modifie que ses propres dossiers.
+
+| Dossier ou fichier | Responsable | Contenu |
+|---|---|---|
+| `backend/agent/` | Mounir | Adaptateur Ollama et boucle bornée de l'agent |
+| `backend/tools/` | Mounir | Outils documentaires limités |
+| `data/documents/` | Mounir | Documents fictifs et piégés (à créer, AG-18) |
+| `tests/llm/`, `results/llm/` | Mounir | Tests de niveau B et résultats (à créer) |
+| `backend/security/` | Hiba | Authentification, contexte de confiance, politique d'accès, gateway |
+| `tests/security/`, `tests/attacks/` | Hiba | Tests des règles et scénarios d'attaque |
+| `backend/main.py`, `backend/monitoring/` | Malak | API, journal et alertes |
+| `frontend/` | Malak | Dashboard React |
+| `docs/` | Tous | Architecture, contrats, preuves, rapport |
+| `requirements.txt`, `.github/`, schémas partagés | Coordination | Toute modification est validée par les responsables concernés |
+
+### 11.3 Installation vérifiée
+
+Vérifié dans des environnements neufs, hors du dépôt, avec les versions ci-dessus :
+- Backend : `pip install -r requirements.txt` puis `pip check` (aucun conflit) et `python -m pytest -q` : 223 tests passés, 1 ignoré (Python 3.12.7).
+- Frontend : `npm install`, `npm test` (31 tests passés) et `npm run build` : réussis (Node 24.14.0).
+- Non vérifié : Python 3.11 en local (couvert par la CI), Linux en local, Ollama et Qwen3 (AG-15).
+
+## 12. Suivi des versions
 
 | Version | Sprint | Modification |
 |---|---|---|
 | 1 | Sprint 1 | Première rédaction de la fiche (AG-9) |
+| 2 | Sprint 1 | Ajout de la section stack technique et arborescence, versions figées (AG-11) |
