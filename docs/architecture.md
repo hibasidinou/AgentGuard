@@ -24,40 +24,9 @@ The figure (labels in French, reused in the report) shows the target pipeline: t
 Interposition today: the two entry points to document operations, the agent runner (`backend/agent/runner.py`) and the simulation route (`backend/main.py`), both call `execute_tool`, which calls `authorize` before any operation. AG-27 will replace this path with `authorize_and_execute()` as the single mandatory gateway. Documents read by the tools are untrusted data (C5) and never change the rules.
 
 ## Implemented data flow (AG-66)
-```text
-React login --> FastAPI /api/auth/login --> UserStore (Argon2id)
-                                             | SQLite users
-                                             v
-                  JWT <-- SessionStore --> SQLite sessions
+![AgentGuard implemented data flow (AG-66)](figures/02_data_flow.png)
 
-React request (Bearer JWT + business JSON)
-         |
-         v
-FastAPI require_security_context --> SessionStore.validate --> SQLite users/sessions
-         |                         invalid -> 401; unavailable -> 503
-         | immutable request-scoped SecurityContext
-         +------------------------+---------------------------+
-         | chat                   | simulate                  |
-         v                        |                           |
-   bounded agent runner <--> local Ollama/Qwen3              |
-         | model proposes tools (no context/credentials)      |
-         +------------------------+                           |
-                                  v                           |
-                          execute_tool(context, tool, args) <-+
-                                  |
-                          authorize(context, tool, args)
-                                  |
-                      +-----------+-----------+
-                      | allowed               | denied
-                      v                       v
-                fictional documents       structured denial
-                      |                       |
-                      +-----------+-----------+
-                                  v
-                          in-memory audit
-                                  |
-                         public /api/events --> dashboard (pending coordination)
-```
+The figure (labels in French, reused in the report) shows login, authenticated requests, the agent and simulation paths, the access policy, the in-memory audit and the public events feed, with the technologies used by each block.
 
 Login, me and logout share the server-owned session service initialized in FastAPI's lifespan. Chat and simulate resolve fresh contexts, reject extra top-level identity fields, and pass context separately from prompt and tool arguments. Current role comes from SQLite; no static actor-to-role map remains. The context is a snapshot, not an independently verifiable credential.
 
