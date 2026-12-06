@@ -195,10 +195,10 @@ Stack fermée : un seul outil par besoin. Aucune dépendance n'est ajoutée sans
 | Frontend | React et React DOM | 19.1.10 | `frontend/package.json`, `frontend/package-lock.json` |
 | Outil de build | Vite | 6.4.6 | `frontend/package.json`, `frontend/package-lock.json` |
 | Exécution frontend | Node.js | 22 ou plus (essais avec 24.14.0 et npm 11.9.0) | champ `engines` de `frontend/package.json` |
-| LLM local | Ollama + Qwen3 | `qwen3:1.7b` par défaut ; version d'Ollama et empreinte du modèle à noter dans AG-15 | `.env.example` |
+| LLM local | Ollama + Qwen3 | Ollama 0.40.21 ; modèle `qwen3:1.7b` (ID `8f68893c685c`, détails en 11.4) | `.env.example` |
 | Versionnement et CI | GitHub, GitHub Actions | tests backend uniquement | `.github/workflows/ci.yml` |
 
-Machine de référence pour les tests de niveau B : 16 Go de RAM, CPU.
+Machine de référence pour les tests de niveau B : 16 Go de RAM, CPU. Machine utilisée pour AG-15 : Intel Core i7-13700H (14 cœurs), 15,7 Go de RAM, carte graphique intégrée Intel Iris Xe (pas de GPU dédié), Windows 11.
 
 Règles de gel :
 - Les dépendances directes Python sont figées avec `==`. Les dépendances indirectes (par exemple Starlette) ne sont pas verrouillées : c'est une limite connue.
@@ -227,7 +227,34 @@ Chacun ne modifie que ses propres dossiers.
 Vérifié dans des environnements neufs, hors du dépôt, avec les versions ci-dessus :
 - Backend : `pip install -r requirements.txt` puis `pip check` (aucun conflit) et `python -m pytest -q` : 223 tests passés, 1 ignoré (Python 3.12.7).
 - Frontend : `npm install`, `npm test` (31 tests passés) et `npm run build` : réussis (Node 24.14.0).
-- Non vérifié : Python 3.11 en local (couvert par la CI), Linux en local, Ollama et Qwen3 (AG-15).
+- Ollama et Qwen3 : vérifiés en local (AG-15), voir 11.4.
+- Non vérifié : Python 3.11 en local (couvert par la CI), Linux en local.
+
+### 11.4 LLM local : Ollama et Qwen3 (AG-15)
+
+| Élément | Valeur |
+|---|---|
+| Version d'Ollama | 0.40.21 |
+| Modèle | `qwen3:1.7b` |
+| ID court (`ollama list`) | `8f68893c685c` |
+| Empreinte complète (`/api/tags`) | `8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7` |
+| Taille sur disque | 1,4 Go (1 359 293 444 octets) |
+| Format et quantification | GGUF, Q4_K_M |
+| Taille du modèle | étiqueté « 1.7B » ; Ollama rapporte 2,0 milliards de paramètres (2 031 739 904), écart de comptage non investigué |
+| Fenêtre de contexte | 40 960 jetons |
+| Capacités déclarées | `completion`, `tools`, `thinking` |
+| Paramètres par défaut du modèle | `temperature` 0,6, `top_k` 20, `top_p` 0,95, `repeat_penalty` 1 |
+| Paramètre imposé par le projet | `temperature` 0 (`backend/agent/ollama.py`) |
+| API | `http://localhost:11434` (`/api/tags`, `/api/chat`) |
+
+Pourquoi `qwen3:1.7b` : c'est le modèle par défaut du projet, léger pour la machine de référence (16 Go, CPU). Le 4B reste une option si la qualité des appels d'outils est insuffisante (tests de niveau B, AG-23).
+
+Vérifications faites sur la machine ci-dessus :
+- `ollama pull qwen3:1.7b` réussi, le modèle apparaît dans `ollama list` et dans `/api/tags`.
+- `ollama run` : réponse à une question simple en environ 10,6 secondes (mesure faite avec le chargement du modèle).
+- Avec la fonction du projet `next_message` (`backend/agent/ollama.py`) : une réponse en texte en 14,9 s (chargement compris) ; pour « Liste les documents disponibles. », le modèle propose l'appel d'outil `list_documents` en 7,1 s.
+
+Limites : ces temps viennent d'essais isolés sur une seule machine, sans répétition ; ils ne servent pas de mesure de latence (AG-40). Le modèle propose un appel d'outil, mais aucun contrôle n'est encore appliqué à cet appel dans la boucle de l'agent (AG-16, AG-19, AG-27).
 
 ## 12. Suivi des versions
 
@@ -235,3 +262,4 @@ Vérifié dans des environnements neufs, hors du dépôt, avec les versions ci-d
 |---|---|---|
 | 1 | Sprint 1 | Première rédaction de la fiche (AG-9) |
 | 2 | Sprint 1 | Ajout de la section stack technique et arborescence, versions figées (AG-11) |
+| 3 | Sprint 1 | Ajout des versions et paramètres d'Ollama et de Qwen3, vérification locale (AG-15) |
