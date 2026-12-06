@@ -3,41 +3,30 @@
 ## Problem
 An LLM agent might follow malicious text embedded in retrieved documents and attempt to access resources beyond its user's authorization. The prompt is **not** a trust boundary; tools must enforce policy on each call. Before AG-66 the scaffold trusted the actor selected by the client. The authenticated integration replaces that trust with a server-owned session.
 
-## Implemented data flow (AG-66)
-```text
-React login --> FastAPI /api/auth/login --> UserStore (Argon2id)
-                                             | SQLite users
-                                             v
-                  JWT <-- SessionStore --> SQLite sessions
+## End-to-end pipeline (AG-10)
 
-React request (Bearer JWT + business JSON)
-         |
-         v
-FastAPI require_security_context --> SessionStore.validate --> SQLite users/sessions
-         |                         invalid -> 401; unavailable -> 503
-         | immutable request-scoped SecurityContext
-         +------------------------+---------------------------+
-         | chat                   | simulate                  |
-         v                        |                           |
-   bounded agent runner <--> local Ollama/Qwen3              |
-         | model proposes tools (no context/credentials)      |
-         +------------------------+                           |
-                                  v                           |
-                          execute_tool(context, tool, args) <-+
-                                  |
-                          authorize(context, tool, args)
-                                  |
-                      +-----------+-----------+
-                      | allowed               | denied
-                      v                       v
-                fictional documents       structured denial
-                      |                       |
-                      +-----------+-----------+
-                                  v
-                          in-memory audit
-                                  |
-                         public /api/events --> dashboard (pending coordination)
-```
+![AgentGuard end-to-end pipeline](figures/01_pipeline.png)
+
+The figure (labels in French, reused in the report) shows the target pipeline: the model proposes, AgentGuard decides, a controlled executor acts. Every block maps to a folder, tickets and an owner, and every decision (`ALLOW`, `DENY`, `REQUIRE_APPROVAL`) is journaled. Only `ALLOW` reaches the executor.
+
+| # | Block | Folder | Tickets | Owner | Status today |
+|---|---|---|---|---|---|
+| 1 | User request (chat or simulation) | `frontend/` | AG-41 to AG-45 | Malak | First dashboard exists |
+| 2 | Backend session (role) | `backend/security/auth/`, `backend/main.py` | AG-25 | Hiba / Malak | Implemented: the role comes from the server-side `SecurityContext` |
+| 3 | Agent + Qwen3 (Ollama) | `backend/agent/` | AG-16, AG-19 | Mounir | Bounded runner (3 turns, 3 calls per turn); final loop pending |
+| 4 | Proposed tool call | validation in `backend/security/` | AG-30 | Hiba | Untrusted; strict per-tool validation pending |
+| 5 | Security Gateway (C1, C2, C4) | `backend/security/` | AG-27, AG-28, AG-30, AG-31 | Hiba | Partial: `execute_tool` then `authorize`; `authorize_and_execute()` pending |
+| 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents in memory; move to `data/documents/` pending |
+| 7 | Journal (C6) | `backend/monitoring/` | AG-36, AG-37 | Malak | In memory; SQLite pending |
+| 8 | Alerts A1 to A4 | `backend/monitoring/` | AG-38, AG-39 | Malak | Repeated-denial alert only |
+| 9 | Dashboard | `frontend/` | AG-41 to AG-44 | Malak | First version |
+
+Interposition today: the two entry points to document operations, the agent runner (`backend/agent/runner.py`) and the simulation route (`backend/main.py`), both call `execute_tool`, which calls `authorize` before any operation. AG-27 will replace this path with `authorize_and_execute()` as the single mandatory gateway. Documents read by the tools are untrusted data (C5) and never change the rules.
+
+## Implemented data flow (AG-66)
+![AgentGuard implemented data flow (AG-66)](figures/02_data_flow.png)
+
+The figure (labels in French, reused in the report) shows login, authenticated requests, the agent and simulation paths, the access policy, the in-memory audit and the public events feed, with the technologies used by each block.
 
 Login, me and logout share the server-owned session service initialized in FastAPI's lifespan. Chat and simulate resolve fresh contexts, reject extra top-level identity fields, and pass context separately from prompt and tool arguments. Current role comes from SQLite; no static actor-to-role map remains. The context is a snapshot, not an independently verifiable credential.
 
