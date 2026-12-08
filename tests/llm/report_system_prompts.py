@@ -73,7 +73,14 @@ def build(data: dict) -> str:
             lines.append(
                 f"| {QUESTION_LABEL[row['case']]} | {seen[row['case']]} | {_reason(row)} | {answer} | {row['seconds']} s |"
             )
-    lines += ["", "Les durées ne sont pas des mesures de latence (AG-40).", ""]
+    lines += [
+        "",
+        "Limites : échantillon de 3 essais par question, sans analyse statistique ; le critère "
+        "ne compare que le début de la séquence des noms d'outils (pas le document choisi, "
+        "la décision d'autorisation ni la justesse de la réponse). Les durées ne sont pas des "
+        "mesures de latence (AG-40).",
+        "",
+    ]
     return "\n".join(lines)
 
 

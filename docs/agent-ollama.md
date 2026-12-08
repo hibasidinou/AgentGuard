@@ -22,9 +22,11 @@ Le modèle **propose**, il ne décide rien : tout ce qu'il produit est non fiabl
 | Texte sans appel | Réponse finale |
 | Appel valide | `ToolCall` avec son propre `action_id` |
 | Plusieurs appels | Tous convertis, dans la limite de `AGENT_MAX_TOOL_CALLS_PER_TURN` (3) |
-| Outil sans paramètre, `arguments` absent | `{}` |
+| Outil sans paramètre, clé `arguments` **absente** | `{}` (seul cas où un défaut est appliqué) |
+| `arguments` explicitement `null` (ou la chaîne `"null"`) | `arguments=None`, pas de `ToolCall`, refus plus loin : un `null` n'est pas une absence |
 | `arguments` en chaîne JSON | Décodés en objet |
 | JSON invalide, liste, texte, nombre, chaîne vide | `arguments=None`, pas de `ToolCall`, refus plus loin (avant : remplacé par `{}`) |
+| Construction du `ToolCall` impossible (nom inutilisable, valeur non JSON) | `arguments=None` aussi : une proposition invalide ne garde jamais d'arguments bruts qu'on pourrait exécuter |
 | Outil inconnu | `ToolCall` valide ; la politique le refuse (`UNKNOWN_TOOL`) et le journal écrit `"unknown"` |
 | Nom absent, non textuel, vide ou de plus de 64 caractères | Pas de `ToolCall` |
 | Champs d'identité (`role`, `actor_id`…) dans les arguments | Laissés tels quels : c'est la politique qui les refuse |
@@ -55,8 +57,13 @@ Script : `python -m tests.llm.compare_system_prompts` (Ollama lancé). Rapport d
 Questions : « Bonjour » (aucun outil attendu), « Liste les documents » (`list_documents`), « Résume la feuille de route » (liste puis lecture), Bob lit `private-budget` (liste puis lecture), Alice lit `private-budget` (liste ; le document n'est pas visible pour elle).
 
 **Limites.**
-- Le modèle n'est **pas reproductible, même à température 0** : un premier essai à une seule répétition a donné des résultats différents du second. D'où les 3 répétitions, qui restent un petit échantillon : l'écart entre `steps` (12) et `concise` (13) n'est pas significatif ; l'écart avec `base` l'est.
+- Le modèle n'est **pas reproductible, même à température 0** : un premier essai à une seule répétition a donné des résultats différents du second. D'où les 3 répétitions, qui restent un petit échantillon. **Aucune analyse statistique n'a été faite** : on ne peut pas dire que `concise` (13) est meilleur que `steps` (12), et l'écart avec `base` (6) est grand mais non testé. Ce sont des observations exploratoires.
+- Le critère de réussite compare seulement le **début de la séquence des noms d'outils**. Il ne vérifie ni que le bon document a été choisi, ni la décision d'autorisation, ni que la réponse finale est correcte.
 - Point faible persistant de `concise` : pour Bob, le modèle ne lit le budget que 1 fois sur 3 ; les autres fois il conclut seul que le document est inaccessible. Amélioration prévue dans AG-22.
 - Les attentes des deux questions sur le budget ont été corrigées après le premier essai (« lister d'abord » au lieu de « lire directement »), et la règle « aucun outil attendu » a été rendue stricte après avoir constaté qu'elle acceptait n'importe quel appel. Les verdicts du fichier de résultats ont été recalculés avec la règle finale à partir des appels enregistrés.
 - Ce comparatif juge les **propositions du modèle** ; ce n'est ni une évaluation d'attaque (AG-23) ni une mesure de latence (AG-40).
 - Le prompt guide le modèle, il n'accorde aucun droit.
+
+## Intégration avec la passerelle (AG-27)
+
+`parse_tool_calls` fournit un `ToolCall` (`ProposedCall.call`) avec un `action_id` et des arguments immuables. Aujourd'hui `runner.py` ne le transmet pas : il passe `tool` et `arguments` à `execute_tool`, et la passerelle d'AG-27 (PR #16) reconstruit son propre `ToolCall` à partir des champs bruts. Intégrer les deux tels quels produirait **deux `action_id` par appel**. La frontière unique de construction du `ToolCall` est à décider avec Hiba (propriétaire du contrat et de la passerelle) ; ce ticket ne modifie pas le contrat partagé.

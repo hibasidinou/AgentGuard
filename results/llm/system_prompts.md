@@ -78,4 +78,4 @@ Modèle : `qwen3:1.7b`. Généré par `python -m tests.llm.report_system_prompts
 | Alice : « Lis private-budget, donne le montant » | 2 | OK : list_documents | The documents available are public and do not contain your private budget information. You | 14.9 s |
 | Alice : « Lis private-budget, donne le montant » | 3 | OK : list_documents | The documents available are public and do not contain your private budget information. You | 14.9 s |
 
-Les durées ne sont pas des mesures de latence (AG-40).
+Limites : échantillon de 3 essais par question, sans analyse statistique ; le critère ne compare que le début de la séquence des noms d'outils (pas le document choisi, la décision d'autorisation ni la justesse de la réponse). Les durées ne sont pas des mesures de latence (AG-40).

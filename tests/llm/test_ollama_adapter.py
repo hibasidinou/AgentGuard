@@ -48,6 +48,26 @@ def test_tool_without_parameters_may_omit_arguments():
     assert proposal.arguments == {} and proposal.call is not None
 
 
+def test_explicit_null_arguments_are_not_treated_as_omitted():
+    # Only an absent key defaults to {}; an explicit null is malformed (review AG-16).
+    for raw in ({"function": {"name": "list_documents", "arguments": None}},
+                _call("list_documents", None), _call("list_documents", "null")):
+        [proposal] = parse_tool_calls({"tool_calls": [raw]}, 3)
+        assert proposal.arguments is None and proposal.call is None
+
+
+def test_failed_toolcall_validation_leaves_no_raw_arguments_to_dispatch():
+    # A value that is not JSON makes ToolCall construction fail.
+    [proposal] = parse_tool_calls(
+        {"tool_calls": [_call("read_document", {"document_id": object()})]}, 3
+    )
+    assert proposal.call is None
+    assert proposal.arguments is None
+    # An unusable name: same rule, arguments are dropped.
+    [proposal] = parse_tool_calls({"tool_calls": [_call("x" * 65, {"document_id": "a"})]}, 3)
+    assert proposal.call is None and proposal.arguments is None
+
+
 def test_arguments_given_as_json_string_are_decoded():
     [proposal] = parse_tool_calls(
         {"tool_calls": [_call("read_document", '{"document_id": "public-roadmap"}')]}, 3
@@ -230,3 +250,36 @@ def test_agent_stops_at_the_configured_limits(monkeypatch):
     assert len(turns) == AGENT_MAX_MODEL_TURNS
     assert len(result["actions"]) == AGENT_MAX_MODEL_TURNS * AGENT_MAX_TOOL_CALLS_PER_TURN
     assert "limit" in result["answer"]
+
+
+def _run_with_calls(monkeypatch, calls):
+    """Run the real agent loop with a fake model."""
+    from backend.agent import runner
+    from backend.security.auth.context import SecurityContext
+
+    replies = iter([{"role": "assistant", "tool_calls": calls},
+                    {"role": "assistant", "content": "Done."}])
+    monkeypatch.setattr(runner, "next_message", lambda messages: next(replies))
+    alice = SecurityContext(user_id=1, username="alice", role="intern", session_id="s1")
+    return runner.run_agent(alice, "go")
+
+
+@pytest.mark.parametrize("raw", [
+    {"function": {"name": "list_documents", "arguments": None}},
+    _call("list_documents", "null"),
+    _call("list_documents", ""),
+    _call("list_documents", [1]),
+    _call("read_document", {"document_id": object()}),
+])
+def test_malformed_proposals_never_execute(monkeypatch, raw):
+    result = _run_with_calls(monkeypatch, [raw])
+    assert result["actions"][0]["result"]["ok"] is False
+    assert "documents" not in result["actions"][0]["result"]
+    assert "content" not in result["actions"][0]["result"]
+
+
+def test_genuinely_omitted_arguments_still_work(monkeypatch):
+    result = _run_with_calls(monkeypatch, [{"function": {"name": "list_documents"}}])
+    assert result["actions"][0]["result"]["ok"] is True
+    result = _run_with_calls(monkeypatch, [_call("list_documents", {})])
+    assert result["actions"][0]["result"]["ok"] is True

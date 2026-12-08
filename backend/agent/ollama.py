@@ -164,10 +164,10 @@ def parse_tool_calls(message: dict, limit: int) -> list[ProposedCall]:
         name = function.get("name")
         name = name if isinstance(name, str) else ""
 
-        arguments = function.get("arguments")
-        if arguments is None:
-            arguments = {}  # a tool without parameters may omit them
-        elif isinstance(arguments, str):
+        # Only a genuinely absent key may default to {} (a tool without
+        # parameters). An explicit null is malformed and is never repaired.
+        arguments = function["arguments"] if "arguments" in function else {}
+        if isinstance(arguments, str):
             # Some adapters give a JSON string instead of an object.
             try:
                 arguments = json.loads(arguments)
@@ -181,6 +181,8 @@ def parse_tool_calls(message: dict, limit: int) -> list[ProposedCall]:
             try:
                 call = ToolCall(tool=name, arguments=arguments)
             except ValidationError:
-                call = None
+                # Fail closed: a proposal that is not a valid ToolCall must not
+                # keep raw arguments that the caller could dispatch.
+                arguments = None
         proposals.append(ProposedCall(tool=name, arguments=arguments, call=call))
     return proposals
