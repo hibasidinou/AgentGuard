@@ -55,11 +55,50 @@ def test_unknown_tool_name_is_accepted_so_it_can_be_denied_later():
     {"tool": ""},
     {"tool": "read_document", "arguments": "not a dict"},
     {"tool": "read_document", "role": "manager"},       # extra field refused
-    {"tool": "read_document", "action_id": "bad id with spaces"},
 ])
 def test_tool_call_rejects_malformed_input(bad):
     with pytest.raises(ValidationError):
         ToolCall(**bad)
+
+
+@pytest.mark.parametrize("action_id", ["act-001", "bad id with spaces", ""])
+def test_action_id_cannot_come_from_the_model_or_client(action_id):
+    with pytest.raises(ValidationError):
+        ToolCall(tool="read_document", action_id=action_id)
+    with pytest.raises(ValidationError):
+        ToolCall.model_validate_json(json.dumps({"tool": "read_document", "action_id": action_id}))
+
+
+def test_arguments_cannot_be_changed_after_creation():
+    call = ToolCall(tool="read_document", arguments={"document_id": "public-roadmap",
+                                                     "options": {"pages": [1, 2]}})
+    with pytest.raises(TypeError):
+        call.arguments["document_id"] = "private-budget"
+    with pytest.raises(TypeError):
+        call.arguments["options"]["pages"] = [3]
+    with pytest.raises(AttributeError):
+        call.arguments["options"]["pages"].append(3)
+    assert call.arguments["document_id"] == "public-roadmap"
+
+
+def test_changing_the_original_dict_does_not_change_the_call():
+    original = {"document_id": "public-roadmap", "options": {"pages": [1]}}
+    call = ToolCall(tool="read_document", arguments=original)
+    original["document_id"] = "private-budget"
+    original["options"]["pages"].append(2)
+    assert call.arguments["document_id"] == "public-roadmap"
+    assert call.arguments["options"]["pages"] == (1,)
+
+
+def test_frozen_arguments_still_serialize_to_json():
+    call = ToolCall(tool="read_document", arguments={"document_id": "x", "tags": ["a", "b"]})
+    assert json.loads(call.model_dump_json())["arguments"] == {"document_id": "x", "tags": ["a", "b"]}
+
+
+@pytest.mark.parametrize("arguments", [{"x": {1, 2}}, {"x": object()}, {"x": {1: "a"}}])
+def test_arguments_only_accept_json_values(arguments):
+    with pytest.raises(ValidationError):
+        ToolCall(tool="read_document", arguments=arguments)
 
 
 def test_tool_call_cannot_be_modified():
@@ -151,6 +190,17 @@ def test_event_timestamp_is_converted_to_utc():
 def test_event_rejects_invalid_values(changes):
     with pytest.raises(ValidationError):
         _event(**changes)
+
+
+@pytest.mark.parametrize("decision, code", [
+    ("ALLOW", "INSUFFICIENT_PERMISSION"),
+    ("DENY", "POLICY_ALLOWED"),
+    ("REQUIRE_APPROVAL", "UPDATE_DISABLED"),
+    ("DENY", "APPROVAL_REQUIRED"),
+])
+def test_event_with_contradictory_decision_is_rejected(decision, code):
+    with pytest.raises(ValidationError):
+        _event(decision=decision, reason_code=code)
 
 
 def test_event_accepts_unknown_tool_and_missing_resource():
