@@ -67,3 +67,28 @@ Questions : « Bonjour » (aucun outil attendu), « Liste les documents » (`lis
 ## Intégration avec la passerelle (AG-27)
 
 `parse_tool_calls` fournit un `ToolCall` (`ProposedCall.call`) avec un `action_id` et des arguments immuables. Aujourd'hui `runner.py` ne le transmet pas : il passe `tool` et `arguments` à `execute_tool`, et la passerelle d'AG-27 (PR #16) reconstruit son propre `ToolCall` à partir des champs bruts. Intégrer les deux tels quels produirait **deux `action_id` par appel**. La frontière unique de construction du `ToolCall` est à décider avec Hiba (propriétaire du contrat et de la passerelle) ; ce ticket ne modifie pas le contrat partagé.
+
+## Outils de lecture (AG-17)
+
+Deux outils, appelés **uniquement** par `authorize_and_execute()` (AG-27) : jamais directement par le modèle ni par le code applicatif.
+
+| Outil | Arguments | Résultat | Nom dans la proposition |
+|---|---|---|---|
+| `list_documents` | aucun | `{ok, documents: [{id, title, classification}]}`, seulement les documents visibles pour le rôle | `search_documents` (pas de filtre de recherche dans le MVP, voir `docs/contrats-api.md`) |
+| `read_document` | `document_id` (texte) | `{ok, document_id, content}` | `read_document` |
+
+Aucun outil d'écriture n'existe : la table d'exécution de la passerelle ne contient que ces deux outils, et `request_update` est refusé.
+
+`tests/tools/test_reading_tools.py` vérifie, avec les fichiers de `data/documents/` comme référence :
+- le contenu renvoyé est exactement celui du fichier, sans métadonnée en plus ;
+- le document confidentiel n'apparaît ni dans la lecture, ni dans la liste (titre compris) pour Alice ;
+- des identifiants de type chemin, modifiés (casse, espaces, octet nul, joker) ou non textuels ne renvoient rien ;
+- un document présent en mémoire mais absent du registre de classification est refusé ;
+- aucun appel (lecture, liste, `request_update`, outil d'écriture inventé) ne modifie les fichiers ni le magasin de documents ;
+- la ligne de journal ne contient jamais le contenu d'un document ;
+- les outils déclarés au modèle (`TOOL_SPECS`) correspondent au contrat AG-13 ;
+- le texte d'attaque de `public-injected` est renvoyé comme donnée et ne change aucun droit.
+
+Les droits eux-mêmes (qui peut lire quoi) sont testés dans `tests/security/` (AG-26, AG-27) et ne sont pas redoublés ici.
+
+**Limites.** Les identifiants modifiés sont refusés par la passerelle avant d'atteindre l'exécuteur : l'exécuteur n'est donc pas testé seul contre ces cas (on teste le comportement de bout en bout). La validation stricte des arguments reste AG-30.
