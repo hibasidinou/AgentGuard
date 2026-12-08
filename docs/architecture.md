@@ -7,7 +7,7 @@ An LLM agent might follow malicious text embedded in retrieved documents and att
 
 ![AgentGuard end-to-end pipeline](figures/01_pipeline.png)
 
-The figure (labels in French, reused in the report) shows the target pipeline: the model proposes, AgentGuard decides, a controlled executor acts. Every block maps to a folder, tickets and an owner, and every decision (`ALLOW`, `DENY`, `REQUIRE_APPROVAL`) is journaled. Only `ALLOW` reaches the executor.
+The figure (labels in French, reused in the report) shows the target pipeline: the model proposes, AgentGuard decides, a controlled executor acts. Every block maps to a folder, tickets and an owner, and the target pipeline journals decisions (`ALLOW`, `DENY`, `REQUIRE_APPROVAL`). Only `ALLOW` reaches the executor. The current audit interface remains Boolean until AG-36.
 
 | # | Block | Folder | Tickets | Owner | Status today |
 |---|---|---|---|---|---|
@@ -15,13 +15,13 @@ The figure (labels in French, reused in the report) shows the target pipeline: t
 | 2 | Backend session (role) | `backend/security/auth/`, `backend/main.py` | AG-25 | Hiba / Malak | Implemented: the role comes from the server-side `SecurityContext` |
 | 3 | Agent + Qwen3 (Ollama) | `backend/agent/` | AG-16, AG-19 | Mounir | Bounded runner (3 turns, 3 calls per turn); final loop pending |
 | 4 | Proposed tool call | validation in `backend/security/` | AG-30 | Hiba | Untrusted; strict per-tool validation pending |
-| 5 | Security Gateway (C1, C2, C4) | `backend/security/` | AG-27, AG-28, AG-30, AG-31 | Hiba | Partial: `execute_tool` then `authorize`; `authorize_and_execute()` pending |
-| 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents versioned in `data/documents/` (Alpha public, Beta confidential), loaded at startup; execution still via `execute_tool` |
+| 5 | Security Gateway (C1, C2, C4) | `backend/security/` | AG-27, AG-28, AG-30, AG-31 | Hiba | C1: mandatory `authorize_and_execute()`; AG-26 RBAC; strict validation and approval pending |
+| 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents versioned in `data/documents/` (Alpha public, Beta confidential), loaded at startup; execution mediated by the gateway |
 | 7 | Journal (C6) | `backend/monitoring/` | AG-36, AG-37 | Malak | In memory; SQLite pending |
 | 8 | Alerts A1 to A4 | `backend/monitoring/` | AG-38, AG-39 | Malak | Repeated-denial alert only |
 | 9 | Dashboard | `frontend/` | AG-41 to AG-44 | Malak | First version |
 
-Interposition today: the two entry points to document operations, the agent runner (`backend/agent/runner.py`) and the simulation route (`backend/main.py`), both call `execute_tool`, which calls `authorize` before any operation. AG-27 will replace this path with `authorize_and_execute()` as the single mandatory gateway. Documents read by the tools are untrusted data (C5) and never change the rules.
+Interposition (AG-27): the agent runner (`backend/agent/runner.py`) and simulation route (`backend/main.py`) bind directly to `authorize_and_execute()` (under the compatibility name `execute_tool`). The old `backend/tools/documents.py` entry point delegates to the same gateway. An immutable `ToolCall` is evaluated by AG-26 RBAC; only an `ALLOW` decision matching the proposal can dispatch a registered read-only executor. Documents read by the tools are untrusted data (C5) and never change the rules. See [security-gateway.md](security-gateway.md).
 
 ## Implemented data flow (AG-66)
 ![AgentGuard implemented data flow (AG-66)](figures/02_data_flow.png)
@@ -41,7 +41,7 @@ Login, me and logout share the server-owned session service initialized in FastA
 - Alice = intern, Bob = manager at provisioning. Passwords are hashed; users/sessions persist in SQLite; documents are loaded from `data/documents/` into memory and audit logs are in memory.
 - `request_update` is intentionally denied until a human approval workflow exists.
 - The bounded agent loop executes at most 3 model turns and 3 tool calls per turn.
-- The existing `execute_tool` / `authorize` path is not yet the final `authorize_and_execute()` gateway (AG-27). AG-26 owns the full RBAC matrix; AG-30 owns strict tool arguments; AG-31 owns approval; AG-37 owns persistent audit.
+- AG-27 mediates application tool dispatch; it does not sandbox arbitrary Python code or provide persistent audit. AG-26 defines the RBAC matrix; AG-30 owns strict per-tool arguments; AG-31 owns approval; AG-36/AG-37 own structured and persistent audit.
 - Tests currently validate model-free enforcement and simulated LLM responses. Real Qwen3 prompt-injection trials, latency measurements and false-positive tracking are separate evaluation milestones.
 
 ## First demonstration
@@ -65,4 +65,4 @@ This is a teaching scenario using synthetic documents only. See [auth-integratio
 - Member 3: FastAPI integration, dashboard, logging and documentation.
 
 ## Next technical improvements (not implemented here)
-Complete AG-26/AG-27 and related contracts; coordinate role-scoped `/api/events` and persistent SQLite audit tables; strengthen per-tool schemas and approval gate; consider rate limiting, session revalidation before sensitive actions, frontend lockfile/build CI and deployment isolation. Preserve the approved scope and evaluation baseline.
+Complete AG-28/AG-30/AG-31 and audit integration; coordinate role-scoped `/api/events` and persistent SQLite audit tables; strengthen per-tool schemas and approval gate; consider rate limiting, session revalidation before sensitive actions, frontend lockfile/build CI and deployment isolation. Preserve the approved scope and evaluation baseline.

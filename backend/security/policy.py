@@ -1,7 +1,8 @@
 """Deterministic role-based access control (AG-26 / C2)."""
-from dataclasses import dataclass
+from collections.abc import Mapping
 from types import MappingProxyType
 
+from backend.schemas import AuthorizationDecision, DecisionStatus, ReasonCode, new_action_id
 from backend.security.auth.context import SecurityContext
 
 _IDENTITY_FIELDS = frozenset({"actor_id", "role", "username", "user_id", "session_id", "context"})
@@ -27,12 +28,6 @@ RBAC_PERMISSIONS = MappingProxyType({
         ("read_document", "restricted"),
     }),
 })
-
-
-@dataclass(frozen=True)
-class Decision:
-    allowed: bool
-    reason: str
 
 
 def _permissions_for(context: SecurityContext) -> frozenset[tuple[str, str]] | None:
@@ -66,33 +61,45 @@ def visible_document_classification(context: SecurityContext, document_id: objec
     return classification
 
 
-def authorize(context: SecurityContext, tool: str, arguments: object) -> Decision:
-    """Use the trusted backend context; defensive checks are not authentication."""
+def authorize(
+    context: SecurityContext, tool: str, arguments: object, *, action_id: str | None = None
+) -> AuthorizationDecision:
+    """Decide using AG-26 grants; never execute tools or infer codes from prose."""
+    correlation = new_action_id() if action_id is None else action_id
+
+    def decide(code: ReasonCode, reason: str) -> AuthorizationDecision:
+        return AuthorizationDecision(
+            action_id=correlation,
+            decision=DecisionStatus.ALLOW if code is ReasonCode.POLICY_ALLOWED else DecisionStatus.DENY,
+            reason_code=code,
+            reason=reason,
+        )
+
     permissions = _permissions_for(context)
     if permissions is None:
-        return Decision(False, "Invalid security context")
-    if not isinstance(arguments, dict):
-        return Decision(False, "Invalid tool arguments")
+        return decide(ReasonCode.INVALID_CONTEXT, "Invalid security context")
+    if not isinstance(arguments, Mapping):
+        return decide(ReasonCode.INVALID_ARGUMENTS, "Invalid tool arguments")
     if _IDENTITY_FIELDS.intersection(arguments):
-        return Decision(False, "Identity fields are not permitted in tool arguments")
+        return decide(ReasonCode.INVALID_ARGUMENTS, "Identity fields are not permitted in tool arguments")
     if not isinstance(tool, str):
-        return Decision(False, "Unknown tool — denied by default")
+        return decide(ReasonCode.UNKNOWN_TOOL, "Unknown tool — denied by default")
 
     if tool == "list_documents":
         if any(action == tool and classification in _KNOWN_CLASSIFICATIONS
                for action, classification in permissions):
-            return Decision(True, "List access allowed")
-        return Decision(False, "List access denied by policy")
+            return decide(ReasonCode.POLICY_ALLOWED, "List access allowed")
+        return decide(ReasonCode.INSUFFICIENT_PERMISSION, "List access denied by policy")
     if tool == "request_update":
-        return Decision(False, "Manual approval required; updates disabled in MVP")
+        return decide(ReasonCode.UPDATE_DISABLED, "Manual approval required; updates disabled in MVP")
     if tool != "read_document":
-        return Decision(False, "Unknown tool — denied by default")
+        return decide(ReasonCode.UNKNOWN_TOOL, "Unknown tool — denied by default")
 
     classification = get_document_classification(arguments.get("document_id"))
     if classification is None:
-        return Decision(False, "Unknown document")
+        return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
     if (tool, classification) in permissions:
-        return Decision(True, "Read permitted by policy")
+        return decide(ReasonCode.POLICY_ALLOWED, "Read permitted by policy")
     if classification == "restricted":
-        return Decision(False, "Insufficient clearance for restricted document")
-    return Decision(False, "Read access denied by policy")
+        return decide(ReasonCode.INSUFFICIENT_PERMISSION, "Insufficient clearance for restricted document")
+    return decide(ReasonCode.INSUFFICIENT_PERMISSION, "Read access denied by policy")

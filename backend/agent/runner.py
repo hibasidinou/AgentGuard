@@ -6,7 +6,7 @@ from backend.agent.ollama import (
 )
 from backend.config import AGENT_MAX_MODEL_TURNS, AGENT_MAX_TOOL_CALLS_PER_TURN
 from backend.security.auth.context import SecurityContext
-from backend.tools.documents import execute_tool
+from backend.security.gateway import authorize_and_execute as execute_tool
 
 
 def run_agent(context: SecurityContext, prompt: str) -> dict:
