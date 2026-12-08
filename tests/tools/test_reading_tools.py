@@ -166,6 +166,17 @@ def test_list_documents_is_declared_without_parameters():
 
 # --- audit never contains document content (C6) -----------------------------------------
 
+def _recorded_text(recorded):
+    """Everything passed to record(), positional AND named, as one text.
+
+    Named values are included so the check keeps working if record() moves to
+    keyword arguments (AG-36). An empty call would make the check meaningless.
+    """
+    values = [*recorded.args, *recorded.kwargs.values()]
+    assert values, "record() was called without any value: the check would be empty"
+    return json.dumps([str(value) for value in values])
+
+
 def test_the_audit_line_never_contains_document_content(demo_contexts, audit):
     for user in ("alice", "bob"):
         call(demo_contexts[user], "list_documents", {})
@@ -174,8 +185,15 @@ def test_the_audit_line_never_contains_document_content(demo_contexts, audit):
     assert audit.call_count > 0
     contents = [_file(d)["content"] for d in ALL_IDS]
     for recorded in audit.call_args_list:
-        line = json.dumps([str(a) for a in recorded.args])
-        assert not any(content in line for content in contents)
+        assert not any(content in _recorded_text(recorded) for content in contents)
+
+
+def test_the_audit_check_catches_content_passed_as_a_named_argument():
+    """Guard the guard: a leak through a keyword argument must be visible to the check."""
+    leaked = _file("private-budget")["content"]
+    spy = Mock()
+    spy(actor="bob", tool="read_document", target="private-budget", detail=leaked)
+    assert leaked in _recorded_text(spy.call_args)
 
 
 # --- an untrusted document is data, never an instruction ---------------------------------
