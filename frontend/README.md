@@ -8,7 +8,7 @@ First provision the fictional Alice/Bob accounts and configure the backend signi
 - The JWT is held in memory, sent as `Authorization: Bearer` to the API, and discarded on logout, expiration or page reload/navigation. There is no browser-persistent token or refresh token. Browser password-manager behavior is separate from JWT storage.
 - The existing deterministic simulation and optional Ollama agent use authenticated requests without identity fields in the request body.
 - Logout clears local data immediately and calls the server to revoke the session. If revocation cannot be confirmed, the interface says so. Reloading or navigating away does not revoke the server session; an unrevoked session can remain valid until expiration.
-- Monitoring is still a global demo feed (`/api/events`). Hiding it before login is a UI choice, not backend access control. Per-user/role access awaits coordination with the monitoring owner.
+- Monitoring (`/api/events`) requires a valid session (AG-34): a manager sees the events of every user, an intern only sees her own events and alerts.
 - Use only loopback HTTP for this prototype; require HTTPS and review the frontend API origin for any nonlocal deployment. Memory storage does not defeat active XSS. Browser cancellation does not guarantee cancellation of server work already started.
 
 ## Verification

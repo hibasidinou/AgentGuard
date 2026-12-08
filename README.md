@@ -39,7 +39,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 The commands do not display the key. Preserve it securely if existing sessions must survive a restart. `.env.example` is a template, not an automatic environment loader. Missing configuration/provisioning prevents startup. API documentation: `http://localhost:8000/docs`.
 
-The **simulation endpoint works without Ollama**. Sign in via `POST /api/auth/login` with username/password, then present `Authorization: Bearer <JWT>` to `GET /api/auth/me`, `POST /api/simulate`, `POST /api/chat` and `POST /api/auth/logout`. Simulation accepts `tool` and `arguments`; chat accepts `prompt`. No client actor or role field is accepted. Logout revokes the presented session. See [AG-66 API contracts and security limits](docs/auth-integration.md).
+The **simulation endpoint works without Ollama**. Sign in via `POST /api/auth/login` with username/password, then present `Authorization: Bearer <JWT>` to `GET /api/auth/me`, `GET /api/events`, `POST /api/simulate`, `POST /api/chat` and `POST /api/auth/logout`. Simulation accepts `tool` and `arguments`; chat accepts `prompt`. No client actor or role field is accepted. Logout revokes the presented session. See [AG-66 API contracts and security limits](docs/auth-integration.md).
 
 ## Optional real AI agent
 1. Install Ollama: https://ollama.com

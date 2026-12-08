@@ -23,7 +23,7 @@ All URLs below use local loopback. JSON examples are illustrative; replace place
 | POST `/api/chat` | Bearer + JSON `{"prompt":"Summarize the public report"}` | 200 `{"answer":"...","actions":[...]}` |
 | POST `/api/simulate` | Bearer + JSON `{"tool":"read_document","arguments":{"document_id":"private-budget"}}` | 200 tool decision/result (see below) |
 | GET `/api/health` | Public | Existing status object |
-| GET `/api/events` | Public (unchanged; dashboard sends bearer but server does not require it) | Existing global events and alerts |
+| GET `/api/events` | Bearer (since AG-34) | Events and alerts: all users for a manager, own events only for an intern |
 
 Example authenticated simulation (not an actual credential):
 

@@ -1,4 +1,9 @@
-"""AgentGuard FastAPI demo with server-owned authenticated sessions (AG-66)."""
+"""AgentGuard FastAPI backend: chat, simulation, health and events (AG-34).
+
+Every route except /api/health requires a signed-in user. The user and the
+role always come from the server-side session (AuthenticatedContext), never
+from the request body. The routes are documented in the automatic /docs page.
+"""
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -11,22 +16,46 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.agent.runner import run_agent
 from backend.config import CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS
 from backend.monitoring.audit import alerts, recent_events
+from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
     AuthenticatedContext, initialize_auth, sanitized_validation_error,
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
 
+# Roles allowed to see the events of every user. Others only see their own.
+EVENTS_ALL_USERS_ROLES = frozenset({"manager"})
+
 
 class SimulateRequest(BaseModel):
+    """A tool call sent directly, without the LLM, to test the security rules."""
+
     model_config = ConfigDict(extra="forbid", strict=True)
     tool: Literal["list_documents", "read_document", "request_update"]
     arguments: dict = Field(default_factory=dict)
 
 
 class ChatRequest(BaseModel):
+    """A message for the agent (local Qwen3 model through Ollama)."""
+
     model_config = ConfigDict(extra="forbid", strict=True)
     prompt: str = Field(min_length=1, max_length=CHAT_PROMPT_MAX_LENGTH)
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+    application: str
+    mode: str
+
+
+# Error answers shown in /docs. The texts are fixed and never repeat the input.
+_ERROR_401 = {401: {"description": "Not signed in, or the session is invalid or expired"}}
+_ERROR_422 = {422: {"description": "Invalid request body (the answer does not repeat the input)"}}
+_ERROR_503_AUTH = {503: {"description": "Authentication service unavailable"}}
+_ERROR_OLLAMA = {
+    502: {"description": "Ollama returned an error"},
+    503: {"description": "Ollama not started, model missing, or answer too slow"},
+}
 
 
 @asynccontextmanager
@@ -41,7 +70,16 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    application = FastAPI(title="AgentGuard API", version="0.1.0", lifespan=lifespan)
+    application = FastAPI(
+        title="AgentGuard API",
+        version="0.1.0",
+        description=(
+            "Backend of AgentGuard: a document assistant whose tool calls are checked "
+            "by deterministic security rules. Sign in with `POST /api/auth/login`, "
+            "then send `Authorization: Bearer <token>` to the other routes."
+        ),
+        lifespan=lifespan,
+    )
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(CORS_ALLOWED_ORIGINS),
@@ -50,10 +88,43 @@ def create_app() -> FastAPI:
     )
     application.add_exception_handler(RequestValidationError, sanitized_validation_error)
     application.include_router(auth_router)
-    application.add_api_route("/api/health", health, methods=["GET"])
-    application.add_api_route("/api/events", events, methods=["GET"])
-    application.add_api_route("/api/simulate", simulate, methods=["POST"])
-    application.add_api_route("/api/chat", chat, methods=["POST"])
+    application.add_api_route(
+        "/api/health", health, methods=["GET"], tags=["service"],
+        response_model=HealthResponse,
+        summary="Service status",
+        description="Public. Says whether the API is running. Does not check Ollama.",
+    )
+    application.add_api_route(
+        "/api/events", events, methods=["GET"], tags=["monitoring"],
+        responses={**_ERROR_401, **_ERROR_503_AUTH},
+        summary="Security events and alerts",
+        description=(
+            "Signed-in users only. Returns the most recent decisions (newest first) and "
+            "the active alerts. A manager sees the events of every user; any other "
+            "role only sees its own events and alerts."
+        ),
+    )
+    application.add_api_route(
+        "/api/simulate", simulate, methods=["POST"], tags=["agent"],
+        responses={**_ERROR_401, **_ERROR_422, **_ERROR_503_AUTH},
+        summary="Run one tool call without the LLM",
+        description=(
+            "Signed-in users only. Sends one tool call (`list_documents`, `read_document` "
+            "or `request_update`) straight to the security rules, without Ollama. The "
+            "decision is logged. Returns `ok: true` with the result, or `ok: false` "
+            "with the reason of the refusal."
+        ),
+    )
+    application.add_api_route(
+        "/api/chat", chat, methods=["POST"], tags=["agent"],
+        responses={**_ERROR_401, **_ERROR_422, **_ERROR_OLLAMA},
+        summary="Ask the agent",
+        description=(
+            "Signed-in users only. Sends a message to the local agent (Qwen3 through "
+            "Ollama). Every tool call the model proposes goes through the same security "
+            "rules as the simulation. Returns the answer and the list of actions taken."
+        ),
+    )
     return application
 
 
@@ -61,8 +132,17 @@ def health():
     return {"status": "ok", "application": "AgentGuard", "mode": "student-demo"}
 
 
-def events():
-    return {"events": recent_events(), "alerts": alerts()}
+def visible_to(context: SecurityContext, actor: object) -> bool:
+    """True if this user may see an event or alert about `actor`."""
+    return context.role in EVENTS_ALL_USERS_ROLES or actor == context.actor_id
+
+
+def events(context: AuthenticatedContext, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "events": [e for e in recent_events() if visible_to(context, e.get("actor"))],
+        "alerts": [a for a in alerts() if visible_to(context, a.get("actor"))],
+    }
 
 
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):
