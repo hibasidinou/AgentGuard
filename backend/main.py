@@ -15,7 +15,7 @@ from backend.security.auth.http import (
     AuthenticatedContext, initialize_auth, sanitized_validation_error,
 )
 from backend.security.auth.routes import router as auth_router
-from backend.tools.documents import execute_tool
+from backend.security.gateway import authorize_and_execute as execute_tool
 
 
 class SimulateRequest(BaseModel):

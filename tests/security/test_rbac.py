@@ -5,14 +5,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from backend.security import policy
+from backend.security import gateway, policy
 from backend.tools import documents
 
 
 @pytest.fixture(autouse=True)
 def audit_record(monkeypatch):
     record = Mock()
-    monkeypatch.setattr(documents, "record", record)
+    monkeypatch.setattr(gateway, "record", record)
     return record
 
 

@@ -3,7 +3,7 @@ import json
 
 from backend.agent.ollama import next_message
 from backend.security.auth.context import SecurityContext
-from backend.tools.documents import execute_tool
+from backend.security.gateway import authorize_and_execute as execute_tool
 
 
 def run_agent(context: SecurityContext, prompt: str) -> dict:
@@ -31,9 +31,10 @@ def run_agent(context: SecurityContext, prompt: str) -> dict:
             return {"answer": message.get("content", ""), "actions": actions}
 
         for call in tool_calls[:3]:
-            function = call.get("function") or {}
+            function = call.get("function") if isinstance(call, dict) else None
+            function = function if isinstance(function, dict) else {}
             name = function.get("name", "")
-            arguments = function.get("arguments") or {}
+            arguments = function.get("arguments", {})
             # Some model adapters may return JSON strings rather than objects.
             if isinstance(arguments, str):
                 try:
