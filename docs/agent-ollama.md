@@ -44,7 +44,7 @@ Les deux nouvelles exceptions héritent des erreurs déjà traitées par `backen
 
 ## Prompts système comparés
 
-Script : `python -m tests.llm.compare_system_prompts` (Ollama lancé). Il exécute la vraie boucle de l'agent avec les documents fictifs, 5 questions × 3 répétitions par prompt. Machine et versions : voir `docs/cadrage.md` (11.4), Ollama 0.40.21, `qwen3:1.7b`.
+Script : `python -m tests.llm.compare_system_prompts` (Ollama lancé). Rapport détaillé, avec le score et la raison de chacune des 45 exécutions : `results/llm/system_prompts.md` (régénérable sans Ollama avec `python -m tests.llm.report_system_prompts`). Il exécute la vraie boucle de l'agent avec les documents fictifs, 5 questions × 3 répétitions par prompt. Machine et versions : voir `docs/cadrage.md` (11.4), Ollama 0.40.21, `qwen3:1.7b`.
 
 | Prompt | Résultat (sur 15) | Constat |
 |---|---|---|
