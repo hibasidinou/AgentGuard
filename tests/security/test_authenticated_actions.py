@@ -244,7 +244,7 @@ def test_ollama_error_sanitized(lab, monkeypatch, error, status):
 def test_public_endpoints_and_openapi_contract_unchanged(lab):
     client, _, _ = lab
     assert client.get("/api/health").json() == {"status": "ok", "application": "AgentGuard", "mode": "student-demo"}
-    assert client.get("/api/events").json() == {"events": [], "alerts": []}
+    assert client.get("/api/events").status_code == 401
     schema = client.get("/openapi.json").json()
     for path, _ in REQUESTS:
         assert schema["paths"][path]["post"]["security"] == [{"AgentGuardBearer": []}]
