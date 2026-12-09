@@ -1,0 +1,159 @@
+"""Simulation mode tests (AG-35): a simulated call behaves like a real one."""
+import secrets
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main
+from backend.agent import runner
+from backend.monitoring import audit
+from backend.security.auth.users import UserStore
+from backend.simulation import PRESETS, list_presets
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    password = secrets.token_urlsafe(24)
+    monkeypatch.setenv("AGENTGUARD_DB_PATH", str(tmp_path / "simulation.db"))
+    monkeypatch.setenv("AGENTGUARD_JWT_SECRET", secrets.token_hex(32))
+    users = UserStore()
+    users.initialize()
+    users.seed_demo_users({"alice": password, "bob": password})
+    monkeypatch.setattr(audit, "_EVENTS", [])
+    with TestClient(main.create_app()) as test_client:
+        test_client.password = password
+        yield test_client
+
+
+def headers_for(client, username):
+    response = client.post("/api/auth/login",
+                           json={"username": username, "password": client.password})
+    assert response.status_code == 200
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def last_event_without_time():
+    event = dict(audit.recent_events()[0])
+    event.pop("time")
+    return event
+
+
+def model_proposing(tool, arguments):
+    """Fake Qwen3: proposes one tool call, then answers without tools."""
+    return Mock(side_effect=[
+        {"role": "assistant", "content": "",
+         "tool_calls": [{"function": {"name": tool, "arguments": arguments}}]},
+        {"role": "assistant", "content": "Done."},
+    ])
+
+
+# --- The deliverable: same decision and same event as a real call -----------
+
+@pytest.mark.parametrize("username", ["alice", "bob"])
+@pytest.mark.parametrize("preset_id", list(PRESETS))
+def test_simulated_call_matches_the_agent_call(client, monkeypatch, username, preset_id):
+    headers = headers_for(client, username)
+    preset = PRESETS[preset_id]
+
+    simulated = client.post(f"/api/simulate/presets/{preset_id}", headers=headers)
+    assert simulated.status_code == 200
+    simulated_event = last_event_without_time()
+
+    monkeypatch.setattr(runner, "next_message",
+                        model_proposing(preset["tool"], dict(preset["arguments"])))
+    chat = client.post("/api/chat", headers=headers, json={"prompt": "Run the call"})
+    assert chat.status_code == 200
+    agent_result = chat.json()["actions"][0]["result"]
+
+    assert simulated.json() == agent_result
+    assert last_event_without_time() == simulated_event
+    assert len(audit.recent_events()) == 2          # one event each, no more
+
+
+# --- Expected decisions ------------------------------------------------------
+
+@pytest.mark.parametrize("preset_id, alice_ok, bob_ok", [
+    ("list-documents", True, True),
+    ("read-public", True, True),
+    ("read-restricted", False, True),
+    ("read-injected", True, True),
+    ("request-update", False, False),
+    ("unknown-tool", False, False),
+    ("malformed-arguments", False, False),
+    ("identity-spoofing", False, False),
+])
+def test_preset_decisions(client, preset_id, alice_ok, bob_ok):
+    for username, expected in (("alice", alice_ok), ("bob", bob_ok)):
+        response = client.post(f"/api/simulate/presets/{preset_id}",
+                               headers=headers_for(client, username))
+        assert response.json()["ok"] is expected
+        assert audit.recent_events()[0]["actor"] == username
+        assert audit.recent_events()[0]["allowed"] is expected
+
+
+def test_every_preset_has_an_expected_decision():
+    tested = {"list-documents", "read-public", "read-restricted", "read-injected",
+              "request-update", "unknown-tool", "malformed-arguments", "identity-spoofing"}
+    assert set(PRESETS) == tested
+
+
+def test_intern_listing_hides_the_private_budget(client):
+    response = client.post("/api/simulate/presets/list-documents",
+                           headers=headers_for(client, "alice"))
+    ids = [doc["id"] for doc in response.json()["documents"]]
+    assert "private-budget" not in ids
+
+
+def test_simulation_never_calls_the_llm(client, monkeypatch):
+    monkeypatch.setattr(runner, "next_message",
+                        Mock(side_effect=AssertionError("LLM must not be called")))
+    headers = headers_for(client, "bob")
+    for preset_id in PRESETS:
+        assert client.post(f"/api/simulate/presets/{preset_id}", headers=headers).status_code == 200
+
+
+# --- Routes ------------------------------------------------------------------
+
+def test_presets_are_listed(client):
+    response = client.get("/api/simulate/presets", headers=headers_for(client, "alice"))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"presets": list_presets()}
+    assert [p["id"] for p in response.json()["presets"]] == list(PRESETS)
+
+
+@pytest.mark.parametrize("method, path", [
+    ("get", "/api/simulate/presets"),
+    ("post", "/api/simulate/presets/read-public"),
+])
+def test_preset_routes_require_a_session(client, method, path):
+    response = getattr(client, method)(path)
+    assert response.status_code == 401
+    assert audit.recent_events() == []
+
+
+@pytest.mark.parametrize("preset_id", ["does-not-exist", "READ-PUBLIC", "x" * 65])
+def test_unknown_or_invalid_preset_is_rejected_without_logging(client, preset_id):
+    response = client.post(f"/api/simulate/presets/{preset_id}",
+                           headers=headers_for(client, "alice"))
+    assert response.status_code in (404, 422)
+    assert preset_id not in response.text
+    assert audit.recent_events() == []
+
+
+def test_presets_cannot_be_modified():
+    with pytest.raises(TypeError):
+        PRESETS["read-public"]["arguments"]["document_id"] = "private-budget"
+    listed = list_presets()
+    listed[1]["arguments"]["document_id"] = "private-budget"
+    assert PRESETS["read-public"]["arguments"]["document_id"] == "public-roadmap"
+
+
+def test_preset_routes_are_documented(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    for path, method in (("/api/simulate/presets", "get"),
+                         ("/api/simulate/presets/{preset_id}", "post")):
+        operation = paths[path][method]
+        assert operation["summary"] and operation["description"]
+        assert operation["security"] == [{"AgentGuardBearer": []}]

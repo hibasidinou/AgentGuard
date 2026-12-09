@@ -41,6 +41,8 @@ The commands do not display the key. Preserve it securely if existing sessions m
 
 The **simulation endpoint works without Ollama**. Sign in via `POST /api/auth/login` with username/password, then present `Authorization: Bearer <JWT>` to `GET /api/auth/me`, `GET /api/events`, `POST /api/simulate`, `POST /api/chat` and `POST /api/auth/logout`. Simulation accepts `tool` and `arguments`; chat accepts `prompt`. No client actor or role field is accepted. Logout revokes the presented session. See [AG-66 API contracts and security limits](docs/auth-integration.md).
 
+Pre-built simulated calls (legitimate reads, restricted document, injected document, update request, unknown tool, wrong argument type, identity spoofing) are listed by `GET /api/simulate/presets` and run with `POST /api/simulate/presets/{id}`. They go through the same security gateway as the agent, so they get the same decision and the same log event as if Qwen3 had proposed them (see `backend/simulation.py`).
+
 ## Optional real AI agent
 1. Install Ollama: https://ollama.com
 2. Run: `ollama pull qwen3:1.7b`
@@ -58,7 +60,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard retains simulation, chat and monitoring. Monitoring is still a public global demo feed at the backend; the login UI does not make it private.
+Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard retains simulation, chat and monitoring. Monitoring requires a session: a manager sees every user's events, other roles only their own.
 
 ## Tests
 ```sh
@@ -83,7 +85,7 @@ Python and Node controller tests require no Ollama. `npm test` uses native Node 
 - `.github/workflows/` — backend test CI
 
 ## Important security limitations
-**Local teaching/demo only; do not use real confidential data or expose to the network.** Authentication protects chat/simulation, not the public `/api/events` feed. Remaining work includes role-scoped monitoring, rate limits, durable audit, stronger tool schemas, the final gateway and approval workflow. Browser memory is not protection against active XSS. Use TLS and review origins before any nonlocal deployment. Revocation applies to subsequent requests; it does not cancel already authorized work. Deterministic attack tests demonstrate enforcement for simulated tool calls, not real-model injection detection.
+**Local teaching/demo only; do not use real confidential data or expose to the network.** Authentication protects chat, simulation and the `/api/events` feed. Remaining work includes rate limits, durable audit, stronger tool schemas, the final gateway and approval workflow. Browser memory is not protection against active XSS. Use TLS and review origins before any nonlocal deployment. Revocation applies to subsequent requests; it does not cancel already authorized work. Deterministic attack tests demonstrate enforcement for simulated tool calls, not real-model injection detection.
 
 See [architecture](docs/architecture.md), [project proposal](docs/project-proposal.md), [sessions](docs/auth-sessions.md), [Security Context](docs/security-context.md) and [AG-66 integration](docs/auth-integration.md).
 
