@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, timezone
 
+from backend.schemas import ReasonCode
 from backend.config import (
     ALERT_RECENT_EVENTS_WINDOW,
     ALERT_REPEATED_DENIALS_COUNT,
@@ -11,7 +12,19 @@ from backend.config import (
 _EVENTS: list[dict] = []
 
 
-def record(actor_id: str, tool: str, target: str, allowed: bool, reason: str) -> dict:
+def record(
+    actor_id: str, tool: str, target: str, allowed: bool, reason: str,
+    *, reason_code: ReasonCode,
+) -> dict:
+    """Store the explicit AG-13 code with legacy fields (AG-28).
+
+    The Boolean means immediate execution is permitted, not operation success.
+    Full three-state AuditEvent migration remains AG-36.
+    """
+    if not isinstance(reason_code, ReasonCode):
+        raise ValueError("Invalid audit reason code")
+    if allowed is not (reason_code is ReasonCode.POLICY_ALLOWED):
+        raise ValueError("Inconsistent audit decision and reason code")
     event = {
         "time": datetime.now(timezone.utc).isoformat(),
         "actor": actor_id,
@@ -19,6 +32,7 @@ def record(actor_id: str, tool: str, target: str, allowed: bool, reason: str) ->
         "target": target,
         "allowed": allowed,
         "reason": reason,
+        "reason_code": reason_code.value,
     }
     _EVENTS.append(event)
     del _EVENTS[:-AUDIT_MAX_EVENTS_IN_MEMORY]
