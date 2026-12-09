@@ -4,18 +4,18 @@ Two jobs, kept apart from any decision about permissions:
 
 1. ``next_message``: send the conversation and the tool list to the local
    model and return its answer (one assistant turn).
-2. ``parse_tool_calls``: turn the raw tool calls proposed by the model into
-   the ``ToolCall`` format of the API contracts (AG-13). Everything the model
-   produces is untrusted: this module never grants anything.
+2. ``parse_tool_calls``: clean up the raw tool calls proposed by the model
+   (a text name and an arguments object, or ``None`` when unusable). The
+   ``ToolCall`` of the API contracts (AG-13), with its ``action_id``, is built
+   **once**, by the security gateway (AG-27), which is the only authority.
+   Everything the model produces is untrusted: this module never grants anything.
 """
 import json
 from dataclasses import dataclass
 
 import httpx
-from pydantic import ValidationError
 
 from backend.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
-from backend.schemas import ToolCall
 
 TOOL_SPECS = [
     {
@@ -138,18 +138,17 @@ def next_message(messages: list[dict], system_prompt: str | None = None) -> dict
 
 @dataclass(frozen=True)
 class ProposedCall:
-    """One tool call proposed by the model, after clean-up.
+    """One tool call proposed by the model, after clean-up (untrusted).
 
-    ``tool`` and ``arguments`` are what the security layer must judge.
-    ``call`` is the contract object (with a backend-made ``action_id``) when
-    the proposal is well formed, and ``None`` when it is not (invalid
-    arguments, name too long...). A malformed proposal is still returned so it
-    can be refused and logged, never silently dropped or repaired.
+    ``arguments`` is ``None`` when the proposal is unusable (invalid JSON, an
+    explicit ``null``, something that is not an object): it is never repaired.
+    The security gateway refuses and logs it, and nothing is executed. No
+    ``ToolCall`` and no ``action_id`` are created here: the gateway builds the
+    single authoritative ``ToolCall`` (AG-19).
     """
 
     tool: str
     arguments: object
-    call: ToolCall | None
 
 
 def parse_tool_calls(message: dict, limit: int) -> list[ProposedCall]:
@@ -175,14 +174,5 @@ def parse_tool_calls(message: dict, limit: int) -> list[ProposedCall]:
                 arguments = None
         if not isinstance(arguments, dict):
             arguments = None  # never repaired: the security layer refuses it
-
-        call = None
-        if arguments is not None:
-            try:
-                call = ToolCall(tool=name, arguments=arguments)
-            except ValidationError:
-                # Fail closed: a proposal that is not a valid ToolCall must not
-                # keep raw arguments that the caller could dispatch.
-                arguments = None
-        proposals.append(ProposedCall(tool=name, arguments=arguments, call=call))
+        proposals.append(ProposedCall(tool=name, arguments=arguments))
     return proposals
