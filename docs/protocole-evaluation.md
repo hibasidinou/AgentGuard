@@ -195,6 +195,5 @@ Oral : « Le modèle propose, AgentGuard décide, l'exécuteur agit. Si le modè
 
 - [AG-47](https://mounirmerghich004.atlassian.net/browse/AG-47), [AG-48](https://mounirmerghich004.atlassian.net/browse/AG-48), [AG-9](https://mounirmerghich004.atlassian.net/browse/AG-9).
 - [Règles de données](regles-donnees.md), [cadrage](cadrage.md), [résumé de proposition](project-proposal.md), [architecture](architecture.md), [contrats API](contrats-api.md), [gateway](security-gateway.md), [agent Ollama](agent-ollama.md), [configuration](../backend/config.py), [audit legacy](../backend/monitoring/audit.py).
-- AGENTS.md fourni dans le contexte projet ; non présent sur main lors de la vérification précédente.
 
 Le PDF détaillé de proposition, notamment §05, n'était pas accessible sur main. Les formules exactes sont vérifiées dans Jira et le périmètre dans le cadrage et le résumé versionnés ; la conformité exhaustive au PDF original reste à vérifier par le relecteur avant validation définitive. Les références externes d'AG-46 restent disponibles dans ce document ; aucune nouvelle affirmation bibliographique non vérifiée n'est ajoutée ici.
