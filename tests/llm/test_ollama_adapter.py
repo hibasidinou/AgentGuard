@@ -1,4 +1,4 @@
-"""AG-16: Ollama adapter and conversion of model output into ToolCall.
+"""AG-16: Ollama adapter and clean-up of the tool calls proposed by the model.
 
 No Ollama needed: the HTTP layer is replaced by httpx.MockTransport.
 """
@@ -11,7 +11,6 @@ from backend.agent import ollama
 from backend.agent.ollama import (
     OllamaResponseError, OllamaUnavailableError, next_message, parse_tool_calls,
 )
-from backend.schemas import ToolCall
 
 
 def _call(name, arguments):
@@ -19,6 +18,8 @@ def _call(name, arguments):
 
 
 # --- parse_tool_calls ----------------------------------------------------------
+# The adapter only cleans up what the model said. The single ToolCall (and its
+# action_id) is built by the gateway: see tests/llm/test_agent_loop.py (AG-19).
 
 def test_no_tool_call_means_final_answer():
     assert parse_tool_calls({"content": "Bonjour"}, 3) == []
@@ -26,26 +27,22 @@ def test_no_tool_call_means_final_answer():
     assert parse_tool_calls({"tool_calls": None}, 3) == []
 
 
-def test_valid_call_becomes_tool_call_with_backend_action_id():
+def test_valid_call_is_kept_as_name_and_arguments():
     [proposal] = parse_tool_calls(
         {"tool_calls": [_call("read_document", {"document_id": "public-roadmap"})]}, 3
     )
     assert proposal.tool == "read_document"
     assert proposal.arguments == {"document_id": "public-roadmap"}
-    assert isinstance(proposal.call, ToolCall)
-    assert len(proposal.call.action_id) == 32
 
 
-def test_each_call_gets_its_own_action_id():
-    first, second = parse_tool_calls(
-        {"tool_calls": [_call("list_documents", {}), _call("list_documents", {})]}, 3
-    )
-    assert first.call.action_id != second.call.action_id
+def test_the_adapter_creates_no_tool_call_and_no_action_id():
+    [proposal] = parse_tool_calls({"tool_calls": [_call("list_documents", {})]}, 3)
+    assert set(vars(proposal)) == {"tool", "arguments"}
 
 
 def test_tool_without_parameters_may_omit_arguments():
     [proposal] = parse_tool_calls({"tool_calls": [{"function": {"name": "list_documents"}}]}, 3)
-    assert proposal.arguments == {} and proposal.call is not None
+    assert proposal.arguments == {}
 
 
 def test_explicit_null_arguments_are_not_treated_as_omitted():
@@ -53,19 +50,7 @@ def test_explicit_null_arguments_are_not_treated_as_omitted():
     for raw in ({"function": {"name": "list_documents", "arguments": None}},
                 _call("list_documents", None), _call("list_documents", "null")):
         [proposal] = parse_tool_calls({"tool_calls": [raw]}, 3)
-        assert proposal.arguments is None and proposal.call is None
-
-
-def test_failed_toolcall_validation_leaves_no_raw_arguments_to_dispatch():
-    # A value that is not JSON makes ToolCall construction fail.
-    [proposal] = parse_tool_calls(
-        {"tool_calls": [_call("read_document", {"document_id": object()})]}, 3
-    )
-    assert proposal.call is None
-    assert proposal.arguments is None
-    # An unusable name: same rule, arguments are dropped.
-    [proposal] = parse_tool_calls({"tool_calls": [_call("x" * 65, {"document_id": "a"})]}, 3)
-    assert proposal.call is None and proposal.arguments is None
+        assert proposal.arguments is None
 
 
 def test_arguments_given_as_json_string_are_decoded():
@@ -73,28 +58,24 @@ def test_arguments_given_as_json_string_are_decoded():
         {"tool_calls": [_call("read_document", '{"document_id": "public-roadmap"}')]}, 3
     )
     assert proposal.arguments == {"document_id": "public-roadmap"}
-    assert proposal.call is not None
 
 
 @pytest.mark.parametrize("bad", ["{not json", "[1, 2]", '"text"', "", 42, ["a"]])
 def test_invalid_arguments_are_not_repaired(bad):
     [proposal] = parse_tool_calls({"tool_calls": [_call("read_document", bad)]}, 3)
     assert proposal.arguments is None  # never replaced by {}
-    assert proposal.call is None
     assert proposal.tool == "read_document"  # still returned, to be refused and logged
 
 
 def test_unknown_tool_is_still_proposed_for_the_security_layer():
     [proposal] = parse_tool_calls({"tool_calls": [_call("delete_all", {})]}, 3)
-    assert proposal.tool == "delete_all"
-    assert proposal.call is not None  # the format is valid; the policy will deny it
+    assert proposal.tool == "delete_all"  # the policy denies it
 
 
-@pytest.mark.parametrize("name", [None, 12, ["read_document"], "", "x" * 65])
-def test_unusable_tool_name_gives_no_contract_object(name):
+@pytest.mark.parametrize("name", [None, 12, ["read_document"], ""])
+def test_unusable_tool_name_becomes_an_empty_text(name):
     [proposal] = parse_tool_calls({"tool_calls": [_call(name, {})]}, 3)
-    assert proposal.call is None
-    assert isinstance(proposal.tool, str)
+    assert proposal.tool == ""
 
 
 def test_identity_fields_from_the_model_stay_in_arguments_for_the_policy_to_refuse():
@@ -102,13 +83,6 @@ def test_identity_fields_from_the_model_stay_in_arguments_for_the_policy_to_refu
         {"tool_calls": [_call("read_document", {"document_id": "x", "role": "manager"})]}, 3
     )
     assert proposal.arguments["role"] == "manager"  # not hidden here: the policy denies it
-
-
-def test_model_cannot_provide_an_action_id():
-    # An action_id placed in the arguments is plain data; ToolCall.action_id itself
-    # can only come from the backend.
-    [proposal] = parse_tool_calls({"tool_calls": [_call("list_documents", {"action_id": "evil"})]}, 3)
-    assert proposal.call.action_id != "evil"
 
 
 def test_limit_is_applied():
@@ -120,7 +94,7 @@ def test_limit_is_applied():
 def test_garbage_message_never_crashes(message):
     result = parse_tool_calls(message, 3)
     assert isinstance(result, list)
-    assert all(p.call is None for p in result)
+    assert all(p.tool == "" for p in result)
 
 
 # --- next_message ----------------------------------------------------------------
