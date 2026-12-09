@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from backend.schemas import ReasonCode
 from backend.security import gateway, policy
 from backend.tools import documents
 
@@ -35,6 +36,9 @@ def test_explicit_read_matrix(demo_contexts, audit_record, name, document_id, al
         assert result["content"] == documents.DOCUMENTS[document_id]["content"]
     audit_record.assert_called_once()
     assert audit_record.call_args.args[3] is allowed
+    assert audit_record.call_args.kwargs["reason_code"] is (
+        ReasonCode.POLICY_ALLOWED if allowed else ReasonCode.INSUFFICIENT_PERMISSION
+    )
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -91,7 +95,7 @@ def test_orphan_classification_denied_before_audit_allow(demo_contexts, monkeypa
     context = demo_contexts[name]
     result = documents.execute_tool(context, "read_document", {"document_id": "orphan"})
     assert result == {"ok": False, "error": "Unknown document"}
-    audit_record.assert_called_once_with(name, "read_document", "orphan", False, "Unknown document")
+    audit_record.assert_called_once_with(name, "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE)
     listing = documents.execute_tool(context, "list_documents", {})
     assert "orphan" not in {item["id"] for item in listing["documents"]}
 

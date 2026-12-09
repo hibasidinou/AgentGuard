@@ -31,7 +31,8 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     """Enforce C1 using a trusted request context and one isolated ToolCall.
 
     Only ALLOW with a matching action_id reaches the static executor registry.
-    Keep the existing HTTP/tool result and legacy audit shapes until AG-36.
+    Keep the existing HTTP/tool result; AG-28 adds the reason code to
+    the legacy audit. Full AuditEvent migration stays in AG-36.
     This is an application boundary, not isolation from arbitrary Python code.
     """
     if not policy.is_recognized_context(context):
@@ -81,7 +82,10 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     # AG-36 will migrate to AuditEvent. This legacy Boolean represents whether
     # immediate execution is authorized (not success, nor an approval workflow).
     try:
-        record(context.actor_id, audit_tool, target, decision.allowed, decision.reason)
+        record(
+            context.actor_id, audit_tool, target, decision.allowed, decision.reason,
+            reason_code=decision.reason_code,
+        )
     except Exception:
         return {"ok": False, "error": "Security audit unavailable"}
 

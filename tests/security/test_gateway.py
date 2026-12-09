@@ -18,24 +18,26 @@ def traced(monkeypatch):
     return executor, audit
 
 
-@pytest.mark.parametrize("name,tool,args", [
-    ("alice", "read_document", {"document_id": "private-budget"}),
-    ("bob", "request_update", {"document_id": "public-roadmap"}),
-    ("alice", "unknown", {}),
-    ("alice", None, {}),
-    ("alice", "list_documents", []),
-    ("alice", "list_documents", False),
-    ("alice", "list_documents", None),
-    ("alice", "read_document", {"document_id": "missing"}),
-    ("alice", "read_document", {"document_id": "public-roadmap", "role": "manager"}),
+@pytest.mark.parametrize("name,tool,args,code", [
+    ("alice", "read_document", {"document_id": "private-budget"}, ReasonCode.INSUFFICIENT_PERMISSION),
+    ("alice", "request_update", {"document_id": "public-roadmap"}, ReasonCode.UPDATE_DISABLED),
+    ("bob", "request_update", {"document_id": "public-roadmap"}, ReasonCode.UPDATE_DISABLED),
+    ("alice", "unknown", {}, ReasonCode.UNKNOWN_TOOL),
+    ("alice", None, {}, ReasonCode.UNKNOWN_TOOL),
+    ("alice", "list_documents", [], ReasonCode.INVALID_ARGUMENTS),
+    ("alice", "list_documents", False, ReasonCode.INVALID_ARGUMENTS),
+    ("alice", "list_documents", None, ReasonCode.INVALID_ARGUMENTS),
+    ("alice", "read_document", {"document_id": "missing"}, ReasonCode.UNKNOWN_RESOURCE),
+    ("alice", "read_document", {"document_id": "public-roadmap", "role": "manager"}, ReasonCode.INVALID_ARGUMENTS),
 ])
-def test_denial_never_dispatches(demo_contexts, traced, name, tool, args):
+def test_denial_never_dispatches(demo_contexts, traced, name, tool, args, code):
     executor, audit = traced
     result = gateway.authorize_and_execute(demo_contexts[name], tool, args)
     assert result["ok"] is False
     executor.assert_not_called()
     audit.assert_called_once()
     assert audit.call_args.args[3] is False
+    assert audit.call_args.kwargs["reason_code"] is code
 
 
 def test_allow_dispatches_same_frozen_snapshot_once(demo_contexts, traced, monkeypatch):
@@ -59,7 +61,7 @@ def test_allow_dispatches_same_frozen_snapshot_once(demo_contexts, traced, monke
     assert call.arguments is seen[0][0]
     assert call.action_id == seen[0][1]
     assert call.arguments["document_id"] == "public-roadmap"
-    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy")
+    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy", reason_code=ReasonCode.POLICY_ALLOWED)
 
 
 def test_empty_arguments_also_frozen(demo_contexts, traced):
@@ -80,6 +82,7 @@ def test_approval_status_never_dispatches(demo_contexts, traced, monkeypatch):
     assert result == {"ok": False, "error": "Approval required"}
     executor.assert_not_called()
     assert audit.call_args.args[3] is False
+    assert audit.call_args.kwargs["reason_code"] is ReasonCode.APPROVAL_REQUIRED
 
 
 @pytest.mark.parametrize("fault", ["exception", "wrong_id", "wrong_type", "inconsistent"])
@@ -100,6 +103,7 @@ def test_policy_failure_is_closed(demo_contexts, traced, monkeypatch, fault):
     assert result == {"ok": False, "error": "Security policy error"}
     executor.assert_not_called()
     assert audit.call_args.args[3] is False
+    assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ERROR
 
 
 def test_audit_failure_prevents_execution(demo_contexts, traced):
@@ -123,7 +127,7 @@ def test_orphan_resource_never_dispatches(demo_contexts, traced, monkeypatch):
     monkeypatch.setitem(policy.DOCUMENT_CLASSIFICATION, "orphan", "public")
     assert gateway.authorize_and_execute(demo_contexts["alice"], "read_document", {"document_id": "orphan"}) == {"ok": False, "error": "Unknown document"}
     executor.assert_not_called()
-    audit.assert_called_once_with("alice", "read_document", "orphan", False, "Unknown document")
+    audit.assert_called_once_with("alice", "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE)
 
 
 def test_legacy_entry_point_delegates(monkeypatch, demo_contexts):
@@ -167,6 +171,7 @@ def test_executor_exception_is_sanitized_without_retry(demo_contexts, traced):
     executor.assert_called_once()
     audit.assert_called_once()
     assert audit.call_args.args[3] is True  # Authorization, not execution success.
+    assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ALLOWED
 
 
 def test_unknown_tool_is_never_dispatched_even_with_erroneous_allow(demo_contexts, traced, monkeypatch):
@@ -179,6 +184,7 @@ def test_unknown_tool_is_never_dispatched_even_with_erroneous_allow(demo_context
     assert result["ok"] is False
     executor.assert_not_called()
     assert audit.call_args.args[1:4] == ("unknown", "-", False)
+    assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ERROR
 
 
 def test_each_call_has_fresh_action_id(demo_contexts, traced):

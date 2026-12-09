@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 from backend import main
 from backend.agent import runner
 from backend.monitoring import audit
+from backend.schemas import ReasonCode
+from backend.security import gateway
 from backend.security.auth.users import UserConfigurationError, UserStore
 from backend.tools.documents import DOCUMENTS
 
@@ -141,10 +143,42 @@ def test_simulation_uses_authenticated_context(lab, name, resource, allowed):
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     assert response.json()["ok"] is allowed
-    event = audit.recent_events()[0]
+    event, = audit.recent_events()
     assert (event["actor"], event["target"], event["allowed"]) == (name, resource, allowed)
+    expected_code = ReasonCode.POLICY_ALLOWED if allowed else ReasonCode.INSUFFICIENT_PERMISSION
+    assert event["reason_code"] == expected_code.value
     if not allowed:
         assert DOCUMENTS[resource]["content"] not in response.text
+        assert DOCUMENTS[resource]["content"] not in json.dumps(event)
+
+
+def test_alice_beta_denial_is_recorded_without_dispatch(lab, monkeypatch):
+    """AG-28: real authenticated HTTP path, real audit, no executor invocation."""
+    client, sessions, password = lab
+    token = sign_in(lab)
+    session = sessions.validate(token)
+    headers = bearer(token)
+    executor = Mock(side_effect=AssertionError("Denied call reached executor"))
+    monkeypatch.setattr(gateway, "_EXECUTORS", {"read_document": executor})
+
+    response = client.post("/api/simulate", headers=headers, json={
+        "tool": "read_document", "arguments": {"document_id": "private-budget"},
+    })
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    executor.assert_not_called()
+    event, = audit.recent_events()
+    assert (event["actor"], event["tool"], event["target"], event["allowed"]) == (
+        "alice", "read_document", "private-budget", False,
+    )
+    assert event["reason_code"] == ReasonCode.INSUFFICIENT_PERMISSION.value
+    feed = client.get("/api/events", headers=headers)
+    assert feed.status_code == 200
+    assert feed.json()["events"] == [event]
+    for secret in (token, sessions._key, password, session.session_id,
+                   DOCUMENTS["private-budget"]["content"]):
+        assert secret not in response.text
+        assert secret not in feed.text
 
 
 @pytest.mark.parametrize("path,body", REQUESTS)
@@ -187,6 +221,10 @@ def test_model_proposes_tool_but_context_controls_execution(lab, monkeypatch, na
     assert [action["result"]["ok"] for action in response.json()["actions"]] == [True, allowed]
     assert [event["actor"] for event in audit.recent_events()] == [name, name]
     assert [event["allowed"] for event in audit.recent_events()] == [allowed, True]
+    expected_code = ReasonCode.POLICY_ALLOWED if allowed else ReasonCode.INSUFFICIENT_PERMISSION
+    assert [event["reason_code"] for event in audit.recent_events()] == [
+        expected_code.value, ReasonCode.POLICY_ALLOWED.value,
+    ]
     for secret in (token, sessions._key, password, session.session_id):
         assert secret not in json.dumps(seen)
         assert secret not in response.text
@@ -228,6 +266,7 @@ def test_untrusted_resource_text_not_copied_to_audit(lab):
     response = client.post("/api/simulate", headers=bearer(token), json={"tool": "read_document", "arguments": {"document_id": token}})
     assert response.status_code == 200 and not response.json()["ok"]
     assert audit.recent_events()[0]["target"] == "-"
+    assert audit.recent_events()[0]["reason_code"] == ReasonCode.UNKNOWN_RESOURCE.value
     assert token not in json.dumps(audit.recent_events())
 
 
