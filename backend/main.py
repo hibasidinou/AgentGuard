@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Path, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,6 +22,7 @@ from backend.security.auth.http import (
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
+from backend.simulation import list_presets, run_preset
 
 # Roles allowed to see the events of every user. Others only see their own.
 EVENTS_ALL_USERS_ROLES = frozenset({"manager"})
@@ -116,6 +117,29 @@ def create_app() -> FastAPI:
         ),
     )
     application.add_api_route(
+        "/api/simulate/presets", simulation_presets, methods=["GET"], tags=["agent"],
+        responses={**_ERROR_401, **_ERROR_503_AUTH},
+        summary="List the pre-built simulated calls",
+        description=(
+            "Signed-in users only. Pre-built tool calls for tests and demos without "
+            "Ollama: legitimate reads, restricted document, injected document, update "
+            "request, unknown tool, wrong argument type and identity spoofing."
+        ),
+    )
+    application.add_api_route(
+        "/api/simulate/presets/{preset_id}", simulate_preset, methods=["POST"], tags=["agent"],
+        responses={**_ERROR_401, 404: {"description": "Unknown preset"},
+                   **_ERROR_422, **_ERROR_503_AUTH},
+        summary="Run one pre-built simulated call",
+        description=(
+            "Signed-in users only. Sends the chosen preset to the same security gateway "
+            "as the agent, with the identity of the signed-in user: same decision and "
+            "same log event as if Qwen3 had proposed this call. Unlike `POST /api/simulate`, "
+            "a preset may use an unknown tool or wrong arguments, to show that they are "
+            "denied and logged."
+        ),
+    )
+    application.add_api_route(
         "/api/chat", chat, methods=["POST"], tags=["agent"],
         responses={**_ERROR_401, **_ERROR_422, **_ERROR_OLLAMA},
         summary="Ask the agent",
@@ -148,6 +172,24 @@ def events(context: AuthenticatedContext, response: Response):
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):
     response.headers["Cache-Control"] = "no-store"
     return execute_tool(context, request.tool, request.arguments)
+
+
+def simulation_presets(context: AuthenticatedContext, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"presets": list_presets()}
+
+
+def simulate_preset(
+    context: AuthenticatedContext,
+    response: Response,
+    preset_id: str = Path(pattern=r"^[a-z0-9-]{1,64}$"),
+):
+    response.headers["Cache-Control"] = "no-store"
+    result = run_preset(context, preset_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Unknown preset",
+                            headers={"Cache-Control": "no-store"})
+    return result
 
 
 def chat(request: ChatRequest, context: AuthenticatedContext, response: Response):
