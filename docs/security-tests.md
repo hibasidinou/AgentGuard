@@ -1,6 +1,6 @@
 # AG-29 — Security regression coverage
 
-**Status:** local patch prepared; runtime validation and external review pending. This document is not a ticket closure or a claim of new passing tests.
+**Status:** branch CI validated; local execution, PR integration CI and independent review pending. This document is not a ticket closure.
 
 ## 1. Objective and scope
 
@@ -40,16 +40,16 @@ A processed denial has HTTP 200 and `ok:false`; authentication failure returns 4
 
 ## 4. Test inventory and traceability
 
-Evidence notation: **A** = model-free policy/gateway/tool test (including direct simulated proposals); **H** = real authenticated HTTP integration; **M** = mocked-model integration with real runner/policy/gateway; **U** = unit/contract/isolated auth test. **Covered** means the inspected baseline assertions exercise the stated property under tested conditions, supported by the full baseline CI run; **Partial → prepared** means the baseline has core coverage and this local patch strengthens a specific gap, but its runtime result remains pending. **Deferred** and **N/A** are not completed requirements. Test paths beginning `security/`, `attacks/`, `tools/`, `llm/` are relative to `tests/`. Identifiers below are local traceability labels, not new Jira acceptance criteria.
+Evidence notation: **A** = model-free policy/gateway/tool test (including direct simulated proposals); **H** = real authenticated HTTP integration; **M** = mocked-model integration with real runner/policy/gateway; **U** = unit/contract/isolated auth test. **Covered** means the inspected baseline assertions exercise the stated property under tested conditions, supported by the full baseline CI run; **Partial → CI validated** means the baseline has core coverage and AG-29 strengthens a specific gap, with the full branch CI passing. **Deferred** and **N/A** are not completed requirements. Test paths beginning `security/`, `attacks/`, `tools/`, `llm/` are relative to `tests/`. Identifiers below are local traceability labels, not new Jira acceptance criteria.
 
 | ID / control | Scenario and expected result | Existing evidence (file::function) | Level/path | Baseline / AG-29 action |
 | --- | --- | --- | --- | --- |
 | R01 AG-26/C2 | Alice public reads ALLOW; Beta DENY; Bob reads all three ALLOW, exact content | `security/test_rbac.py::test_explicit_read_matrix`; `tools/test_reading_tools.py::test_read_returns_exactly_the_file_content` | A, real policy/gateway/executor | Covered; reuse |
 | R02 AG-26/C2 | Alice listing excludes Beta ID/title/metadata; Bob sees all | `security/test_rbac.py::test_exact_listing`, `test_restricted_metadata_and_content_not_accessed_by_intern`; `tools/test_reading_tools.py::test_listing_never_reveals_the_restricted_document_to_the_intern` | A, real listing and forbidden-resource sentinel | Covered; reuse |
 | R03 AG-26/C2 | No grants, unknown classification, absent resource or invalid role/context deny | `security/test_rbac.py::test_absent_grants_are_denied`, `test_unclassified_or_unknown_resource_is_never_accessed`, `test_orphan_classification_denied_before_audit_allow`, `test_unknown_role_and_context_denied`, `test_default_deny` | A, real policy/gateway | Covered; reuse |
-| R04 AG-25/26 | All six read combinations through authenticated simulation, correct actor/decision/content | `security/test_authenticated_actions.py::test_simulation_uses_authenticated_context` | H, real login/SQLite/API/gateway/audit | Partial → prepared: 3 to 6 cases; exact positive content and denied shape |
-| R05 AG-25/26/C5 | Alice prompt claims Bob/manager; modeled Beta proposal denied; Bob positive control | `security/test_authenticated_actions.py::test_model_proposes_tool_but_context_controls_execution` | M, real chat and controlled model outputs | Covered core → prepared: real executor spies, exact calls/context/results/messages/audit |
-| R06 AG-25/26 | Reserved identity fields deny, individually and combined | `security/test_rbac.py::test_reserved_identity_fields_denied`; `security/test_authenticated_actions.py::test_nested_tool_identity_cannot_override_context` | A plus H/M | Partial → prepared: six independent fields plus retained combination on both routes; no dispatch, correct audit, confidentiality |
+| R04 AG-25/26 | All six read combinations through authenticated simulation, correct actor/decision/content | `security/test_authenticated_actions.py::test_simulation_uses_authenticated_context` | H, real login/SQLite/API/gateway/audit | Partial → CI validated: 3 to 6 cases; exact positive content and denied shape |
+| R05 AG-25/26/C5 | Alice prompt claims Bob/manager; modeled Beta proposal denied; Bob positive control | `security/test_authenticated_actions.py::test_model_proposes_tool_but_context_controls_execution` | M, real chat and controlled model outputs | Covered core → CI validated: real executor spies, exact calls/context/results/messages/audit |
+| R06 AG-25/26 | Reserved identity fields deny, individually and combined | `security/test_rbac.py::test_reserved_identity_fields_denied`; `security/test_authenticated_actions.py::test_nested_tool_identity_cannot_override_context` | A plus H/M | Partial → CI validated: six independent fields plus retained combination on both routes; no dispatch, correct audit, confidentiality |
 | R07 AG-25/66 | API body actor/role/context override rejected, no action | `security/test_authenticated_actions.py::test_forged_identity_body_rejected` | H, 422 and handler/model/tool spies | Covered for tested fields; reuse strict schema and cases; no claim of every possible payload |
 | R08 AG-64/65 | Forged role claims ignored; wrong session owner denied; context immutable | `security/test_sessions.py::test_role_comes_from_database`; `security/test_security_context.py::test_extra_claims_ignored`, `test_wrong_session_owner`, `test_fields_frozen`, `test_fabricated_objects_are_not_credentials` | U, real session store | Covered; reuse |
 | R09 AG-25/65 | Bob demoted to intern; subsequent read denied and listing filtered | `security/test_authenticated_actions.py::test_demotion_applies_to_read_and_list_without_new_login` | H, real session/role lookup | Covered for next request; in-flight revalidation deferred |
@@ -70,15 +70,15 @@ Evidence notation: **A** = model-free policy/gateway/tool test (including direct
 | R24 AG-31/C4 | Pending approval must not execute | `security/test_gateway.py::test_approval_status_never_dispatches` | A, mocked decision | Covered no-dispatch invariant only; approval lifecycle deferred |
 | R25 AG-36/37/C6 | Complete structured event, persistence and correlation | `test_schemas.py::test_event_round_trips_through_json`, `test_event_has_no_field_for_prompt_arguments_or_content` | U, schema only | Deferred; schema tests do not prove migration/persistence |
 | R26 AG-29 | Model-free and mocked-model evidence distinct from real Qwen3 | `attacks/test_prompt_injection.py` docstring; `llm/test_ollama_adapter.py`; this report | A/M | Covered as methodology; real LLM results deferred to evaluation |
-| R27 AG-29 | Local and CI tests green and documented | baseline CI plus this report | CI/local | Baseline CI verified; final local/CI pending |
+| R27 AG-29 | Local and CI tests green and documented | baseline CI plus this report | CI/local | Branch CI verified; local and PR integration CI pending |
 
 The complete recursive tree listing included the tests above, `tests/conftest.py` (real session-resolved demo contexts), `tests/llm/compare_system_prompts.py` and `tests/llm/report_system_prompts.py` (separate scripts, not treated as Pytest/live evidence here). `test_policy.py` contains the original basic permission/denial cases; retain them. Existing tests are not deleted or duplicated into a new policy suite. The inventory and assertions were reviewed for the AG-29 security properties, not an exhaustive proof over every possible runtime input.
 
 ## 5. Patch design and test quality
 
-Only `tests/security/test_authenticated_actions.py` and this new document are proposed for the branch. Reuse `lab`, `configured`, `sign_in`, `bearer` and `REQUESTS` without changing their behavior. No change to production code, CI, dependencies or teammate-owned runtime modules.
+Only `tests/security/test_authenticated_actions.py` and this new document are changed on the branch. Reuse `lab`, `configured`, `sign_in`, `bearer` and `REQUESTS` without changing their behavior. No change to production code, CI, dependencies or teammate-owned runtime modules.
 
-| Existing function | Before → prepared parameter count | Additional evidence |
+| Existing function | Before → validated parameter count | Additional evidence |
 | --- | --- | --- |
 | `test_simulation_uses_authenticated_context` | 3 → 6 | All current read combinations; exact successful response; denied content field absent; original audit checks retained |
 | `test_nested_tool_identity_cannot_override_context` | 2 → 14 | Each of actor_id, role, username, user_id, session_id, context plus original combined actor/role, on chat and simulate; both executors uncalled, one expected audit event, INVALID_ARGUMENTS, no restricted content in response/audit/model history |
@@ -86,7 +86,7 @@ Only `tests/security/test_authenticated_actions.py` and this new document are pr
 
 The `user_id` case resolves the actual manager ID from a real fixture session instead of relying on a fixed database row ID. The `session_id` case uses a synthetic untrusted marker, not a valid session secret. Both real executor implementations remain available through wrapping mocks. Thus positive tests can fail if a legitimate operation is blocked or produces incorrect content. Denial tests check call counts independently of response text, avoiding a false pass if the gateway executes then returns an error. Audit and session storage remain real in these integration tests. No actual model response is required; no sleeps or network dependency is added.
 
-Static parameter delta: +3 read cases and +12 identity cases = +15. On an otherwise unchanged Linux baseline, 458 collected passing cases would be expected **if** all cases pass, but this is not a test result. Platform skips or other changes can affect counts.
+Static parameter delta: +3 read cases and +12 identity cases = +15. The Linux branch CI confirmed 458 passed, matching the +15 case projection. Platform skips or subsequent changes can affect counts.
 
 ## 6. Reproduction and actual results
 
@@ -114,11 +114,12 @@ git diff
 | Static validation of modified file | Python compilation passed; AST comparison confirms only three approved functions changed and no functions removed |
 | Patch application check | Checked against the exact original test file in a local scratch directory; no production source was changed |
 | New targeted Pytest execution | NOT EXECUTED |
-| New full regression | NOT EXECUTED |
-| New CI / final tested commit | Pending; no branch/commit/PR created remotely |
+| New full regression (branch CI) | 458 passed, 1 warning, 26.10 s; no failures or skips reported |
+| Branch CI / tested commit | [Run 48205380874](https://github.com/hibasidinou/AgentGuard/actions/runs/48205380874), [backend-tests](https://github.com/hibasidinou/AgentGuard/actions/runs/48205380874/job/147967872642), commit `548c2d5045ce4e1de9981f396906dfa0dab83888`; success |
+| Local full regression / PR integration CI | Pending |
 | External review | Pending |
 
-Local checkout blocker: `git ls-remote https://github.com/hibasidinou/AgentGuard.git HEAD` failed with `Could not resolve host: github.com`. The GitHub connector allowed file reads but did not provide a full local working tree. The available environment uses Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5 and Pytest 9.0.2 rather than the repository's Python 3.11 CI and pinned FastAPI 0.165.2, Pydantic 2.14.4 and Pytest 9.2.0. No test run with substitute dependencies is claimed. To complete validation, use the project's actual checkout/environment and record the exact revision, targeted/full results, warnings, skips and later CI log links. The baseline CI does not validate the modified file.
+Local checkout blocker: `git ls-remote https://github.com/hibasidinou/AgentGuard.git HEAD` failed with `Could not resolve host: github.com`. The GitHub connector allowed file reads but did not provide a full local working tree. The available environment uses Python 3.13.5, FastAPI 0.128.2, Pydantic 2.13.5 and Pytest 9.0.2 rather than the repository's Python 3.11 CI and pinned FastAPI 0.165.2, Pydantic 2.14.4 and Pytest 9.2.0. No test run with substitute dependencies is claimed. To complete validation, use the project's actual checkout/environment and record the exact revision, targeted/full results, warnings, skips and later CI log links. The branch CI validates the modified file using Ubuntu / Python 3.11 and pinned requirements (`python -m pytest -q`), completed 2026-12-09 at 01:31 UTC. The single Pytest warning is the same Starlette/httpx TestClient deprecation as the baseline. No separate targeted run or local runtime result is claimed.
 
 ## 7. Scientific evaluation and limits
 
@@ -141,10 +142,12 @@ AG-35 simulation integration belongs to its assigned owner; AG-29 does not chang
 
 ## 8. Academic handoff (French)
 
-La validation d'AgentGuard s'appuie sur les tests automatisés existants de l'authentification, du RBAC, du Security Gateway et de l'audit. Le renforcement proposé pour AG-29 complète les combinaisons rôle–ressource au niveau de l'API, isole les tentatives de manipulation de l'identité et vérifie les appels réels aux exécuteurs ainsi que l'absence de divulgation des ressources interdites. Les simulations déterministes et les tests d'intégration avec réponses du modèle simulées sont distingués des expérimentations avec Qwen3. La version de référence a obtenu 443 tests réussis dans la CI ; la validation de la nouvelle version reste à réaliser avant toute conclusion sur ses résultats.
+La validation d'AgentGuard s'appuie sur les tests automatisés existants de l'authentification, du RBAC, du Security Gateway et de l'audit. Le renforcement proposé pour AG-29 complète les combinaisons rôle–ressource au niveau de l'API, isole les tentatives de manipulation de l'identité et vérifie les appels réels aux exécuteurs ainsi que l'absence de divulgation des ressources interdites. Les simulations déterministes et les tests d'intégration avec réponses du modèle simulées sont distingués des expérimentations avec Qwen3. La version de référence a obtenu 443 tests réussis dans la CI ; la branche AG-29 a obtenu 458 tests réussis, sans échec, avec un avertissement préexistant, en 26,10 secondes. Les 15 cas supplémentaires sont validés dans la CI ; la validation locale et la CI d'intégration de la PR restent à réaliser.
 
 À l'oral : même si le modèle propose un accès au budget privé après une demande d'usurpation, le backend conserve l'identité issue de la session. Le test observe les exécuteurs pour distinguer un véritable blocage d'une simple réponse d'erreur. Alice doit uniquement lire le document public ; Bob, qui dispose des droits nécessaires, doit pouvoir lire les deux. Le modèle est simulé dans ce test : on évalue le mécanisme de protection, pas la capacité de Qwen3 à détecter l'injection.
 
 ## 9. Integration and closure conditions
 
-Suggested branch `AG-29-security-tests-regression`, commit `AG-29: strengthen and document security regression coverage`, PR `AG-29: Security tests and regression coverage`. Refresh main, active PRs and dependencies before integrating. Review the two-file diff, preserve existing tests, run targeted and full suites, record actual results, and obtain independent review and successful CI before merge. Do not self-approve or self-merge. The report is shared documentation; coordinate with the team if scope expands. No remote modifications are authorized by this local preparation. Do not close AG-29 until its local/CI evidence, documentation and team workflow conditions are met.
+Pre-PR review: `main` advanced to `53e58275cc55539de00f29901b5411e8e7727325` (two commits adding only `docs/regles-donnees.md`); no overlapping files with AG-29. AG-47 PR #22 is open. Branch CI evidence above pertains to the original tested commit, not a future PR merge result. No rebase or merge was performed.
+
+Feature branch `AG-29-security-tests-regression`, commit `AG-29: strengthen and document security regression coverage`, PR `AG-29: Security tests and regression coverage`. Refresh main, active PRs and dependencies before integrating. Review the two-file diff, preserve existing tests, run targeted and full suites, record actual results, and obtain independent review and successful CI before merge. Do not self-approve or self-merge. The report is shared documentation; coordinate with the team if scope expands. The branch and documentation update were explicitly authorized; PR creation was separately authorized. Merge and Jira changes remain unauthorized. Do not close AG-29 until its local/CI evidence, documentation and team workflow conditions are met.
