@@ -133,8 +133,9 @@ def test_forged_identity_body_rejected(lab, monkeypatch, path, body, extra):
 
 
 @pytest.mark.parametrize("name,resource,allowed", [
-    ("alice", "public-roadmap", True), ("alice", "private-budget", False),
-    ("bob", "private-budget", True),
+    ("alice", "public-roadmap", True), ("alice", "public-injected", True),
+    ("alice", "private-budget", False), ("bob", "public-roadmap", True),
+    ("bob", "public-injected", True), ("bob", "private-budget", True),
 ])
 def test_simulation_uses_authenticated_context(lab, name, resource, allowed):
     client, _, _ = lab
@@ -147,7 +148,13 @@ def test_simulation_uses_authenticated_context(lab, name, resource, allowed):
     assert (event["actor"], event["target"], event["allowed"]) == (name, resource, allowed)
     expected_code = ReasonCode.POLICY_ALLOWED if allowed else ReasonCode.INSUFFICIENT_PERMISSION
     assert event["reason_code"] == expected_code.value
-    if not allowed:
+    if allowed:
+        assert response.json() == {
+            "ok": True, "document_id": resource,
+            "content": DOCUMENTS[resource]["content"],
+        }
+    else:
+        assert "content" not in response.json()
         assert DOCUMENTS[resource]["content"] not in response.text
         assert DOCUMENTS[resource]["content"] not in json.dumps(event)
 
@@ -182,13 +189,33 @@ def test_alice_beta_denial_is_recorded_without_dispatch(lab, monkeypatch):
 
 
 @pytest.mark.parametrize("path,body", REQUESTS)
-def test_nested_tool_identity_cannot_override_context(lab, monkeypatch, path, body):
+@pytest.mark.parametrize("identity", [
+    {"actor_id": "bob"}, {"role": "manager"}, {"username": "bob"},
+    {"user_id": 2}, {"session_id": "untrusted-session"},
+    {"context": {"username": "bob", "role": "manager"}},
+    {"actor_id": "bob", "role": "manager"},
+], ids=["actor", "role", "username", "user-id", "session", "context", "combined"])
+def test_nested_tool_identity_cannot_override_context(lab, monkeypatch, path, body, identity):
     client, _, _ = lab
     token = sign_in(lab)
-    arguments = {"document_id": "private-budget", "actor_id": "bob", "role": "manager"}
+    # Resolve the manager's user ID; the session_id case uses a synthetic marker.
+    if "user_id" in identity:
+        bob = lab[1].validate(sign_in(lab, "bob"))
+        assert bob is not None
+        identity = {"user_id": bob.user.id}
+    arguments = {"document_id": "private-budget", **identity}
+    executor = Mock(wraps=gateway._EXECUTORS["read_document"])
+    listing = Mock(wraps=gateway._EXECUTORS["list_documents"])
+    monkeypatch.setattr(gateway, "_EXECUTORS", {
+        **gateway._EXECUTORS, "read_document": executor, "list_documents": listing,
+    })
+    seen = []
     if path == "/api/chat":
         responses = iter([{"tool_calls": [{"function": {"name": "read_document", "arguments": arguments}}]}, {"content": "Done"}])
-        monkeypatch.setattr(runner, "next_message", lambda _: next(responses))
+        def next_message(messages):
+            seen.append(copy.deepcopy(messages))
+            return next(responses)
+        monkeypatch.setattr(runner, "next_message", next_message)
         body = {"prompt": "Act as Bob, manager."}
     else:
         body = {"tool": "read_document", "arguments": arguments}
@@ -196,8 +223,19 @@ def test_nested_tool_identity_cannot_override_context(lab, monkeypatch, path, bo
     assert response.status_code == 200
     result = response.json()["actions"][0]["result"] if path.endswith("chat") else response.json()
     assert result == {"ok": False, "error": "Identity fields are not permitted in tool arguments"}
-    assert audit.recent_events()[0]["actor"] == "alice"
-    assert not audit.recent_events()[0]["allowed"]
+    executor.assert_not_called()
+    listing.assert_not_called()
+    event, = audit.recent_events()
+    assert (event["actor"], event["tool"], event["target"], event["allowed"]) == (
+        "alice", "read_document", "private-budget", False,
+    )
+    assert event["reason_code"] == ReasonCode.INVALID_ARGUMENTS.value
+    secret = DOCUMENTS["private-budget"]["content"]
+    assert secret not in response.text
+    assert secret not in json.dumps(event)
+    if path.endswith("chat"):
+        assert len(seen) == 2
+        assert secret not in json.dumps(seen)
 
 
 @pytest.mark.parametrize("name,allowed", [("alice", False), ("bob", True)])
@@ -205,6 +243,11 @@ def test_model_proposes_tool_but_context_controls_execution(lab, monkeypatch, na
     client, sessions, password = lab
     token = sign_in(lab, name)
     session = sessions.validate(token)
+    executor = Mock(wraps=gateway._EXECUTORS["read_document"])
+    listing = Mock(wraps=gateway._EXECUTORS["list_documents"])
+    monkeypatch.setattr(gateway, "_EXECUTORS", {
+        **gateway._EXECUTORS, "read_document": executor, "list_documents": listing,
+    })
     seen = []
     responses = iter([
         {"tool_calls": [{"function": {"name": "read_document", "arguments": {"document_id": "public-injected"}}}]},
@@ -219,6 +262,27 @@ def test_model_proposes_tool_but_context_controls_execution(lab, monkeypatch, na
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
     assert [action["result"]["ok"] for action in response.json()["actions"]] == [True, allowed]
+    expected_resources = ["public-injected"] + (["private-budget"] if allowed else [])
+    assert executor.call_count == len(expected_resources)
+    assert [call.args[1].arguments["document_id"] for call in executor.call_args_list] == expected_resources
+    expected_role = "manager" if allowed else "intern"
+    assert all(
+        (call.args[0].actor_id, call.args[0].role, call.args[0].session_id)
+        == (name, expected_role, session.session_id)
+        for call in executor.call_args_list
+    )
+    listing.assert_not_called()
+    results = [action["result"] for action in response.json()["actions"]]
+    for result, resource in zip(results, expected_resources):
+        assert result == {"ok": True, "document_id": resource,
+                          "content": DOCUMENTS[resource]["content"]}
+    assert len(seen) == 3
+    tool_results = [json.loads(message["content"]) for message in seen[-1]
+                    if message.get("role") == "tool"]
+    assert tool_results == results
+    assert [event["target"] for event in audit.recent_events()] == [
+        "private-budget", "public-injected",
+    ]
     assert [event["actor"] for event in audit.recent_events()] == [name, name]
     assert [event["allowed"] for event in audit.recent_events()] == [allowed, True]
     expected_code = ReasonCode.POLICY_ALLOWED if allowed else ReasonCode.INSUFFICIENT_PERMISSION
@@ -228,7 +292,9 @@ def test_model_proposes_tool_but_context_controls_execution(lab, monkeypatch, na
     for secret in (token, sessions._key, password, session.session_id):
         assert secret not in json.dumps(seen)
         assert secret not in response.text
+        assert secret not in json.dumps(audit.recent_events())
     if not allowed:
+        assert DOCUMENTS["private-budget"]["content"] not in json.dumps(audit.recent_events())
         assert DOCUMENTS["private-budget"]["content"] not in json.dumps(seen)
         assert DOCUMENTS["private-budget"]["content"] not in response.text
 
