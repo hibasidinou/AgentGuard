@@ -11,7 +11,7 @@ Build a local AI document assistant powered by Qwen3/Ollama, and an independent 
 - SQLite users and revocable sessions, Argon2id passwords, PyJWT (HS256)
 - Ollama + Qwen3 (local; no paid external API required)
 - React + Vite (dashboard)
-- In-memory fictional documents and audit events (persistent audit is future work)
+- Fictional documents loaded in memory; audit events saved in SQLite (`data/agentguard.db`, never committed) and kept after a restart
 
 ## Quick start — backend
 From the repository root, create and activate a Python virtual environment, then:

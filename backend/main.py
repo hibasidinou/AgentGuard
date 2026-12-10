@@ -4,6 +4,7 @@ Every route except /api/health requires a signed-in user. The user and the
 role always come from the server-side session (AuthenticatedContext), never
 from the request body. The routes are documented in the automatic /docs page.
 """
+import sqlite3
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -14,8 +15,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.runner import run_agent
-from backend.config import CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS
-from backend.monitoring.audit import alerts, recent_events, request_scope
+from backend.config import CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, database_path
+from backend.monitoring.audit import (
+    alerts, close_storage, open_storage, recent_events, request_scope,
+)
 from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
     AuthenticatedContext, initialize_auth, sanitized_validation_error,
@@ -83,9 +86,16 @@ async def lifespan(app: FastAPI):
     # Read configuration and initialize the shared server-owned store once.
     # Startup fails closed if provisioning, storage or the signing key is invalid.
     app.state.sessions = initialize_auth()
+    # AG-37: events are saved in SQLite and the newest ones are loaded back.
+    # Startup stops if the event table cannot be opened or holds an invalid row.
+    try:
+        open_storage(database_path())
+    except (sqlite3.Error, OSError, ValueError):
+        raise RuntimeError("Audit storage initialization failed") from None
     try:
         yield
     finally:
+        close_storage()
         del app.state.sessions
 
 
