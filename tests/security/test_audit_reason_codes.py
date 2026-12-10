@@ -8,6 +8,9 @@ from backend.monitoring import audit
 from backend.schemas import ReasonCode
 from backend.security import gateway
 
+# Fields added to record() by AG-36 (structured AuditEvent).
+AG36_FIELDS = {"action_id": "act-test", "session_role": "intern", "latency_ms": 0.1}
+
 
 @pytest.fixture(autouse=True)
 def empty_audit(monkeypatch):
@@ -18,7 +21,7 @@ def empty_audit(monkeypatch):
 def test_audit_serializes_explicit_code(code):
     allowed = code is ReasonCode.POLICY_ALLOWED
     event = audit.record("alice", "read_document", "-", allowed, "Fixed message",
-                         reason_code=code)
+                         reason_code=code, **AG36_FIELDS)
     assert event["reason_code"] == code.value
     assert type(event["reason_code"]) is str
     assert audit.recent_events() == [event]
@@ -34,7 +37,7 @@ def test_audit_serializes_explicit_code(code):
 def test_audit_rejects_inconsistent_or_untyped_codes(allowed, code):
     with pytest.raises(ValueError):
         audit.record("alice", "read_document", "-", allowed, "Fixed message",
-                     reason_code=code)
+                     reason_code=code, **AG36_FIELDS)
     assert audit.recent_events() == []
 
 

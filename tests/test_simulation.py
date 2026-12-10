@@ -33,9 +33,15 @@ def headers_for(client, username):
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
+# Fields that are different for every call: when, which request, which action
+# and how long the decision took. Everything else must be identical.
+PER_CALL_FIELDS = ("time", "timestamp", "request_id", "action_id", "latency_ms")
+
+
 def last_event_without_time():
     event = dict(audit.recent_events()[0])
-    event.pop("time")
+    for field in PER_CALL_FIELDS:
+        event.pop(field)
     return event
 
 

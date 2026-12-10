@@ -1,7 +1,7 @@
 """AG-26: model-independent RBAC and resource-boundary regression tests."""
 from dataclasses import replace
 from types import MappingProxyType
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -95,7 +95,7 @@ def test_orphan_classification_denied_before_audit_allow(demo_contexts, monkeypa
     context = demo_contexts[name]
     result = documents.execute_tool(context, "read_document", {"document_id": "orphan"})
     assert result == {"ok": False, "error": "Unknown document"}
-    audit_record.assert_called_once_with(name, "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE)
+    audit_record.assert_called_once_with(name, "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE, action_id=ANY, session_role=context.role, latency_ms=ANY)
     listing = documents.execute_tool(context, "list_documents", {})
     assert "orphan" not in {item["id"] for item in listing["documents"]}
 

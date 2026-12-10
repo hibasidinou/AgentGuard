@@ -1,4 +1,5 @@
 """AG-27 / C1: mandatory policy enforcement before every tool dispatch."""
+import time
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
@@ -31,14 +32,15 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     """Enforce C1 using a trusted request context and one isolated ToolCall.
 
     Only ALLOW with a matching action_id reaches the static executor registry.
-    Keep the existing HTTP/tool result; AG-28 adds the reason code to
-    the legacy audit. Full AuditEvent migration stays in AG-36.
+    Keep the existing HTTP/tool result. Every decision is logged as an
+    AG-13 AuditEvent (AG-36) before any execution.
     This is an application boundary, not isolation from arbitrary Python code.
     """
     if not policy.is_recognized_context(context):
         # Never attribute an event to an unrecognized identity (AG-25 contract).
         return {"ok": False, "error": "Invalid security context"}
 
+    started_ns = time.perf_counter_ns()
     call = None
     executor = None
     audit_tool = safe_tool_name(tool)
@@ -79,12 +81,15 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                 # Policy/dispatch selection faults fail closed. Never expose exceptions.
                 decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Security policy error")
 
-    # AG-36 will migrate to AuditEvent. This legacy Boolean represents whether
-    # immediate execution is authorized (not success, nor an approval workflow).
+    # AG-36: one AuditEvent per decision. latency_ms is the decision time only
+    # (execution excluded). The legacy Boolean means immediate execution is
+    # authorized (not success, nor an approval workflow).
     try:
         record(
             context.actor_id, audit_tool, target, decision.allowed, decision.reason,
-            reason_code=decision.reason_code,
+            reason_code=decision.reason_code, action_id=decision.action_id,
+            session_role=context.role,
+            latency_ms=(time.perf_counter_ns() - started_ns) / 1_000_000,
         )
     except Exception:
         return {"ok": False, "error": "Security audit unavailable"}

@@ -163,7 +163,7 @@ yet; each owner switches their own files in their own ticket.
 | `Decision(allowed, reason)` in `backend/security/policy.py` | `AuthorizationDecision` with `reason_code` | AG-27, AG-28 (Hiba) |
 | Arguments checked by hand | Strict per-tool validation of `ToolCall.arguments` | AG-30 (Hiba) |
 | Model output read as `function.name` / `function.arguments` | Converted into a `ToolCall` | AG-16, AG-17 (Mounir) |
-| Audit line `time, actor, tool, target, allowed, reason` | `AuditEvent` | AG-36 (Malak) |
+| Audit line `time, actor, tool, target, allowed, reason` | `AuditEvent` (done; old fields kept for the dashboard) | AG-36 (Malak) |
 | `/api/events` readable without login | Login required; only `AuditEvent` fields exposed | AG-34 (Malak) |
 | Dashboard reads `allowed` | Dashboard reads `decision` and `reason_code` | AG-41 (Malak) |
 
