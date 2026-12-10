@@ -1,6 +1,29 @@
 # AG-29 — Security regression coverage
 
-**Status:** branch CI validated; local execution, PR integration CI and independent review pending. This document is not a ticket closure.
+**Status:** AG-29 PR #23 approved and merged on 2026-12-09. The original validation record below is historical; see the post-baseline update for AG-36. No local execution result is claimed.
+
+## Post-baseline update — AG-36
+
+This report retains the historical AG-29 baseline, results and status statements
+below; they describe their recorded revision, not the current project status.
+AG-19 and AG-36 subsequently establish the authoritative ToolCall/action_id
+boundary and validated three-state audit events. AG-36 was integrated in
+[PR #26](https://github.com/hibasidinou/AgentGuard/pull/26), merge commit
+`5b592f2`. The AG-36 combined merge candidate `1ee20fc` recorded 532 passing
+backend tests and one dependency warning
+([CI](https://github.com/hibasidinou/AgentGuard/actions/runs/48611787540)).
+
+Additional evidence: `tests/test_audit_events.py` exercises structured events
+for both roles, one event per simulated preset, decision consistency, action
+ID propagation, server-generated request grouping, and absence of tested
+secrets or document contents. The gateway remains fail-closed on audit
+failure. The timing regression in `tests/security/test_gateway.py` checks
+that recorded decision latency excludes audit and executor time using a fake
+monotonic clock, and compares the audit action ID with the executed ToolCall.
+Its own execution evidence must be recorded from the follow-up CI; it was
+not part of the historical 532-test run. Persistent audit remains AG-37,
+full alerting remains AG-38, and real approval remains AG-31. These tests are
+not final AG-47 evaluation results.
 
 ## 1. Objective and scope
 

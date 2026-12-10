@@ -12,7 +12,7 @@ All current application tool-execution paths, including simulation, must pass th
 2. Construct a new AG-13 `ToolCall` from the proposed name and arguments. Always supply arguments explicitly (including an empty dictionary) so the recursive freeze validator runs even if the original input omitted arguments. This avoids the unvalidated-default edge case without modifying shared schemas. Do not carry an action ID supplied by the model or client into this constructor.
 3. Call the existing RBAC policy with the frozen `Mapping` and the generated action ID. `policy.authorize` now returns an AG-13 `AuthorizationDecision` with an explicit reason code; its legacy `.allowed` and `.reason` accessors remain available. Revalidate the result and ensure it corresponds to the same action ID.
 4. Permit dispatch only for `DecisionStatus.ALLOW`, and only through the private static registry of read-only executors. An allowed read of a missing resource becomes a denial before audit and content access. A list checks each resource's classification before fetching its metadata. The executor receives the same `ToolCall` whose immutable name, arguments and action ID were checked, never rebuilt arguments.
-5. Record the decision before dispatch using the existing audit interface, extended by AG-28 to pass the typed `decision.reason_code` explicitly. If policy evaluation, decision validation or audit recording fails, do not execute; return a generic error. An execution exception returns a generic failure and is never retried. The audit Boolean describes the authorization, not operation success.
+5. Record the decision before dispatch using the AG-36 structured audit interface. Pass the typed `decision.reason_code`, the same `decision.action_id`, the server-owned `context.role`, and the elapsed decision time in milliseconds. If policy evaluation, decision validation or audit recording fails, do not execute; return a generic error. An execution exception returns a generic failure and is never retried. The audit Boolean describes the authorization, not operation success.
 
 | Decision | Immediate effect |
 |---|---|
@@ -20,7 +20,7 @@ All current application tool-execution paths, including simulation, must pass th
 | `DENY` | No invocation |
 | `REQUIRE_APPROVAL` | No invocation; approval lifecycle not implemented |
 
-`request_update` remains denied for both roles with `UPDATE_DISABLED`; no write executor is registered. A pending-approval decision is exercised only by deterministic policy mocks until AG-31. The legacy audit Boolean represents permission for immediate execution; it cannot distinguish a pending approval from denial. AG-28 adds the stable `reason_code` to the legacy in-memory event without inferring it from the human-readable reason. AG-36 will add structured events, IDs, latency and signals. Unknown names and unregistered document identifiers are sanitized in legacy audit records; no prompt, raw argument payload or document content is intentionally logged.
+`request_update` remains denied for both roles with `UPDATE_DISABLED`; no write executor is registered. A pending-approval decision is exercised only by deterministic policy mocks until AG-31. The legacy audit Boolean represents permission for immediate execution; it cannot distinguish a pending approval from denial. AG-28 adds the stable `reason_code` to the legacy in-memory event without inferring it from the human-readable reason. AG-36 adds the validated three-state `AuditEvent`, action and request IDs, session role and decision latency. `signal_type` is currently null; its vocabulary and alert rules belong to AG-38. Unknown names and unregistered document identifiers are sanitized in audit records; no prompt, raw argument payload or document content is intentionally logged.
 
 ## AG-28 — Forbidden actions and stable denial codes
 
@@ -42,27 +42,52 @@ this is a demo metadata-disclosure limitation.
 
 Invalid contexts are rejected without attributing events to unverified actors;
 HTTP authentication/validation may reject requests before the gateway. Audit
-failure blocks execution even for an otherwise allowed action. The Boolean
-still cannot distinguish pending approval from denial; AG-36 owns full
-three-state audit migration, AG-37 persistence, AG-30 strict argument validation,
-AG-31 approval, and AG-19 authoritative ToolCall/action_id correlation (F03).
+failure blocks execution even for an otherwise allowed action. The legacy Boolean still cannot distinguish pending approval from denial;
+the structured AG-36 `decision` field does. AG-19 establishes the gateway
+as the authoritative ToolCall/action_id construction boundary. AG-37 owns
+persistence, AG-30 strict argument validation and AG-31 approval.
 
 Regression tests cover exact codes, no dispatch for denied actions, real
 authenticated simulation and audit retrieval, mocked-model injection, audit
 consistency and sanitized inputs. These are model-free Level A tests, not
 live Qwen3 measurements or final attack-block rates.
 
+## AG-36 — Structured audit integration
+
+For each attributable gateway decision, `record()` validates an AG-13
+`AuditEvent` before dispatch. The action ID is shared with the authorization
+decision (and the immutable ToolCall when one was constructed). The role and
+actor originate in the authenticated context; server-generated request IDs
+group calls made within the same HTTP request. Calls outside HTTP receive a
+new request ID. Invalid contexts or HTTP requests rejected before the gateway
+are not attributed to a user by the gateway.
+
+The timer starts after the recognized-context check and ends immediately
+before audit recording, using the monotonic `time.perf_counter_ns()` clock.
+The resulting `latency_ms` includes proposal construction, policy checks and
+dispatch selection, but excludes audit recording, executor execution and
+human waiting time. This is decision latency, not the additional latency or
+end-to-end measurement prescribed by AG-47.
+
+The log remains in memory. Legacy compatibility fields (including `reason`
+and `allowed`) remain alongside the structured fields. Current reasons are
+server-written; review compatibility-field minimization when migrating the
+consumer contract. The existing Boolean-based repeated-block alert must be
+revisited in AG-31/38 before real pending approvals are introduced. The
+three-state representation does not implement an approval workflow.
+Audit failure still prevents dispatch.
+
 ## Scope and limits
 
-The trusted backend process and its call graph are the security boundary. Internal executor functions and in-memory resources are not a sandbox against arbitrary privileged Python code or host compromise. Documents are loaded at startup, including fictional restricted data; a denied request cannot retrieve its content or metadata through the application tools. This work does not implement full per-tool schema validation (AG-30), an approval store or approval consumption (AG-31), structured or persistent audit (AG-36/37), or real Qwen3 attack evaluation. No new dependency is introduced.
+The trusted backend process and its call graph are the security boundary. Internal executor functions and in-memory resources are not a sandbox against arbitrary privileged Python code or host compromise. Documents are loaded at startup, including fictional restricted data; a denied request cannot retrieve its content or metadata through the application tools. This work does not implement full per-tool schema validation (AG-30), an approval store or approval consumption (AG-31), persistent audit (AG-37), or real Qwen3 attack evaluation. No new dependency is introduced.
 
 ## Verification
 
 Run from the repository root with its pinned dependencies:
 
 ```bash
-python -m pytest -q tests/security/test_gateway.py tests/security/test_rbac.py tests/security/test_policy.py tests/security/test_authenticated_actions.py tests/attacks/test_prompt_injection.py
+python -m pytest -q tests/security/test_gateway.py tests/security/test_rbac.py tests/security/test_policy.py tests/security/test_authenticated_actions.py tests/attacks/test_prompt_injection.py tests/test_audit_events.py
 python -m pytest -q
 ```
 
-The gateway tests cover the decision/dispatch boundary, argument snapshot identity and immutability, correlation, fail-closed policy/audit errors, denial and approval without dispatch, legacy delegation, and bindings from the real API and runner. Existing RBAC tests retain assertions on restricted-resource metadata/content access, orphan resources and audit decisions; only their audit mock location moves. Tests are level A, not measurements of Qwen3 susceptibility or final evaluation metrics. Run the full CI on the AG-27 branch before claiming integration or requesting merge.
+The gateway tests cover the decision/dispatch boundary, argument snapshot identity and immutability, correlation, fail-closed policy/audit errors, denial and approval without dispatch, legacy delegation, and bindings from the real API and runner. Existing RBAC tests retain assertions on restricted-resource metadata/content access, orphan resources and audit decisions; only their audit mock location moves. Tests are level A, not measurements of Qwen3 susceptibility or final evaluation metrics. AG-36 combined candidate `1ee20fc` recorded 532 passing backend tests and one dependency warning ([CI](https://github.com/hibasidinou/AgentGuard/actions/runs/48611787540)). Re-run targeted and full tests on the current candidate before merging this follow-up; the new timing regression is not covered by that historical run.
