@@ -7,7 +7,7 @@ An LLM agent might follow malicious text embedded in retrieved documents and att
 
 ![AgentGuard end-to-end pipeline](figures/01_pipeline.png)
 
-The figure (labels in French, reused in the report) shows the target pipeline: the model proposes, AgentGuard decides, a controlled executor acts. Every block maps to a folder, tickets and an owner, and the target pipeline journals decisions (`ALLOW`, `DENY`, `REQUIRE_APPROVAL`). Only `ALLOW` reaches the executor. The current audit interface remains Boolean until AG-36.
+The figure (labels in French, reused in the report) shows the target pipeline: the model proposes, AgentGuard decides, a controlled executor acts. Every block maps to a folder, tickets and an owner, and the target pipeline journals decisions (`ALLOW`, `DENY`, `REQUIRE_APPROVAL`). Only `ALLOW` reaches the executor. Since AG-36, every decision is logged as an AG-13 `AuditEvent` with its three-state decision.
 
 | # | Block | Folder | Tickets | Owner | Status today |
 |---|---|---|---|---|---|

@@ -1,6 +1,6 @@
 """AG-27: deterministic complete mediation checks (no live LLM)."""
 from dataclasses import replace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -61,7 +61,7 @@ def test_allow_dispatches_same_frozen_snapshot_once(demo_contexts, traced, monke
     assert call.arguments is seen[0][0]
     assert call.action_id == seen[0][1]
     assert call.arguments["document_id"] == "public-roadmap"
-    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy", reason_code=ReasonCode.POLICY_ALLOWED)
+    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy", reason_code=ReasonCode.POLICY_ALLOWED, action_id=ANY, session_role="intern", latency_ms=ANY)
 
 
 def test_empty_arguments_also_frozen(demo_contexts, traced):
@@ -127,7 +127,7 @@ def test_orphan_resource_never_dispatches(demo_contexts, traced, monkeypatch):
     monkeypatch.setitem(policy.DOCUMENT_CLASSIFICATION, "orphan", "public")
     assert gateway.authorize_and_execute(demo_contexts["alice"], "read_document", {"document_id": "orphan"}) == {"ok": False, "error": "Unknown document"}
     executor.assert_not_called()
-    audit.assert_called_once_with("alice", "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE)
+    audit.assert_called_once_with("alice", "read_document", "orphan", False, "Unknown document", reason_code=ReasonCode.UNKNOWN_RESOURCE, action_id=ANY, session_role="intern", latency_ms=ANY)
 
 
 def test_legacy_entry_point_delegates(monkeypatch, demo_contexts):
