@@ -61,7 +61,7 @@ def test_allow_dispatches_same_frozen_snapshot_once(demo_contexts, traced, monke
     assert call.arguments is seen[0][0]
     assert call.action_id == seen[0][1]
     assert call.arguments["document_id"] == "public-roadmap"
-    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy", reason_code=ReasonCode.POLICY_ALLOWED, action_id=ANY, session_role="intern", latency_ms=ANY)
+    audit.assert_called_once_with("alice", "read_document", "public-roadmap", True, "Read permitted by policy", reason_code=ReasonCode.POLICY_ALLOWED, action_id=call.action_id, session_role="intern", latency_ms=ANY)
 
 
 def test_empty_arguments_also_frozen(demo_contexts, traced):
@@ -160,6 +160,38 @@ def test_audit_precedes_execution(demo_contexts, traced):
     sequence.attach_mock(executor, "execute")
     assert gateway.authorize_and_execute(demo_contexts["alice"], "list_documents", {})["ok"]
     assert [call[0] for call in sequence.mock_calls] == ["audit", "execute"]
+
+
+def test_decision_latency_excludes_audit_and_executor(demo_contexts, traced, monkeypatch):
+    executor, audit = traced
+    now = [1_000_000]
+    clock = Mock(side_effect=lambda: now[0])
+    monkeypatch.setattr(gateway, "time", Mock(perf_counter_ns=clock))
+    real_authorize = policy.authorize
+
+    def decide(context, tool, arguments, *, action_id):
+        now[0] += 2_500_000
+        return real_authorize(context, tool, arguments, action_id=action_id)
+
+    def record(*args, **kwargs):
+        now[0] += 7_000_000
+
+    def execute(context, call):
+        now[0] += 50_000_000
+        return {"ok": True}
+
+    monkeypatch.setattr(policy, "authorize", decide)
+    audit.side_effect = record
+    executor.side_effect = execute
+
+    assert gateway.authorize_and_execute(demo_contexts["alice"], "list_documents", {})["ok"]
+    audit.assert_called_once()
+    executor.assert_called_once()
+    assert clock.call_count == 2
+    assert audit.call_args.kwargs["latency_ms"] == 2.5
+    assert audit.call_args.kwargs["action_id"] == executor.call_args.args[1].action_id
+    assert audit.call_args.kwargs["session_role"] == "intern"
+    assert now[0] == 60_500_000
 
 
 def test_executor_exception_is_sanitized_without_retry(demo_contexts, traced):
