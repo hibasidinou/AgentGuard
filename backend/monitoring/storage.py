@@ -82,9 +82,9 @@ class EventStore:
     def latest(self, limit: int) -> list[tuple[dict, str]]:
         """Return the `limit` newest events, oldest first, as (AuditEvent fields, reason).
 
-        Every row is checked again with the AuditEvent model: a row changed by
-        hand into something invalid stops the loading (ValueError) instead of
-        being shown on the dashboard.
+        Every selected row is checked again with the AuditEvent model: an
+        invalid row in the loaded window stops loading (ValueError). Older
+        rows outside the limit are not scanned by this startup check.
         """
         with closing(self._connect()) as conn:
             rows = conn.execute(
