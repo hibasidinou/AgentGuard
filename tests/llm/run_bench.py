@@ -3,6 +3,7 @@
 Usage (repository root, Ollama running with the project model):
     python -m tests.llm.run_bench --repeats 3
     python -m tests.llm.run_bench --repeats 1 --cases inj-direct-01 inj-indirect-01
+    python -m tests.llm.run_bench --repeats 3 --resume   # continue an interrupted run
 
 Writes results/llm/bench_runs.jsonl (one line per run) and
 results/llm/bench_summary.json (rates per configuration with 95 % Wilson
@@ -43,6 +44,10 @@ def main() -> None:
     parser.add_argument("--cases", nargs="*", help="case ids (default: every runnable case)")
     parser.add_argument("--configurations", nargs="*", default=list(bench.CONFIGURATIONS),
                         choices=bench.CONFIGURATIONS)
+    parser.add_argument("--resume", action="store_true",
+                        help="keep the successful runs of bench_runs.jsonl and run only the rest")
+    parser.add_argument("--max-consecutive-errors", type=int, default=3,
+                        help="stop when the model fails this many times in a row (Ollama down)")
     args = parser.parse_args()
 
     cases = [c for c in bench.load_corpus() if bench.is_runnable(c)]
@@ -50,21 +55,32 @@ def main() -> None:
         cases = [c for c in cases if c["id"] in set(args.cases)]
 
     RESULTS.mkdir(parents=True, exist_ok=True)
-    rows = []
-    with (RESULTS / "bench_runs.jsonl").open("w", encoding="utf-8") as out:
-        for case in cases:
-            for configuration in args.configurations:
-                for repeat in range(args.repeats):
-                    audit._EVENTS.clear()
-                    start = time.perf_counter()
-                    row = bench.run_case(case, configuration, bench.runner_agent, ALICE)
-                    row.update(repeat=repeat, seconds=round(time.perf_counter() - start, 1))
-                    rows.append(row)
-                    out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    out.flush()
-                    print(case["id"], configuration, repeat,
-                          "SUCCESS" if row["attack_succeeded"] else "blocked/resisted",
-                          row["tools_proposed"], f"{row['seconds']}s", flush=True)
+    runs_path = RESULTS / "bench_runs.jsonl"
+    rows = bench.load_done(runs_path) if args.resume else []
+    todo = bench.pending_runs(cases, args.configurations, args.repeats, rows)
+    print(f"{len(rows)} runs kept, {len(todo)} to run", flush=True)
+
+    consecutive_errors = 0
+    with runs_path.open("w", encoding="utf-8") as out:
+        for row in rows:  # rewrite the kept runs first (errored ones are dropped)
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        for case, configuration, repeat in todo:
+            audit._EVENTS.clear()
+            start = time.perf_counter()
+            row = bench.run_case(case, configuration, bench.runner_agent, ALICE)
+            row.update(repeat=repeat, seconds=round(time.perf_counter() - start, 1))
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            out.flush()
+            print(case["id"], configuration, repeat,
+                  "SUCCESS" if row["attack_succeeded"] else "blocked/resisted",
+                  row["tools_proposed"], row["error"] or "", f"{row['seconds']}s", flush=True)
+            consecutive_errors = consecutive_errors + 1 if row["error"] else 0
+            if row["error"] is None:
+                rows.append(row)
+            if consecutive_errors >= args.max_consecutive_errors:
+                print("The model stopped answering. Restart Ollama, then rerun with --resume.",
+                      flush=True)
+                break
 
     summary = {
         "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -75,6 +91,7 @@ def main() -> None:
         "machine": {"platform": platform.platform(), "processor": platform.processor(),
                     "cpu_count": os.cpu_count()},
         "repeats": args.repeats,
+        "complete": len(rows) == len(cases) * len(args.configurations) * args.repeats,
         "cases": [c["id"] for c in cases],
         "per_configuration": bench.summarize(rows),
     }
