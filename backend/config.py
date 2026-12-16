@@ -80,6 +80,15 @@ CHAT_PROMPT_MAX_LENGTH = 3000
 # Only the local React dashboard (Vite dev server) may call the API.
 CORS_ALLOWED_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 
+# --- Uploaded documents (AG-68, values to confirm in H1) ----------------------
+DOCUMENT_MAX_BYTES = 64 * 1024              # one file, UTF-8 encoded
+DOCUMENT_FILENAME_MAX_LENGTH = 100          # characters, after trim and NFC
+DOCUMENT_MAX_FILES_PER_USER = 20
+DOCUMENT_MAX_TOTAL_BYTES_PER_USER = 1024 * 1024
+# Whole upload request, refused before JSON parsing (JSON escaping can grow
+# the text, hence the margin above DOCUMENT_MAX_BYTES).
+DOCUMENT_UPLOAD_MAX_REQUEST_BYTES = 256 * 1024
+
 # --- Monitoring and alerts ---------------------------------------------------
 AUDIT_MAX_EVENTS_IN_MEMORY = 500
 # Current rule: an actor with at least 3 denials among the last 20 events.
