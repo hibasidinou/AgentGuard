@@ -27,6 +27,11 @@ def load_documents(directory: Path = DOCUMENTS_DIR) -> dict:
 DOCUMENTS = load_documents()
 
 
+def is_registered_document(document_id: object) -> bool:
+    """True only for the exact id of a registered fictional document. Reveals no content."""
+    return isinstance(document_id, str) and document_id in DOCUMENTS
+
+
 def execute_tool(context: SecurityContext, tool: str, arguments: object) -> dict:
     """Compatibility entry point; no execution bypasses the gateway."""
     # Lazy import avoids a cycle: gateway owns dispatch to this module.
