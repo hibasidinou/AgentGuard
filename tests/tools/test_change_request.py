@@ -71,6 +71,29 @@ def test_requester_comes_from_the_security_context(demo_contexts):
     assert build_pending_change(demo_contexts["bob"], call).requester_id == "bob"
 
 
+def test_requester_user_id_comes_from_the_security_context(demo_contexts):
+    call = _call(document_id="public-roadmap", proposed_text=TEXT)
+    for user in ("alice", "bob"):
+        change = build_pending_change(demo_contexts[user], call)
+        assert change.requester_user_id == demo_contexts[user].user_id
+        assert isinstance(change.requester_user_id, int)
+
+
+def test_lone_surrogate_is_a_clean_refusal_not_a_crash(demo_contexts):
+    call = _call(document_id="public-roadmap", proposed_text="text \ud800")
+    with pytest.raises(InvalidChangeRequest):
+        build_pending_change(demo_contexts["alice"], call)
+
+
+@pytest.mark.parametrize("text", [
+    "Feuille de route révisée : conception, contrôles, évaluation.",
+    "خارطة الطريق المحدثة",
+    "Planning 2026 \u2013 \u00ab final \u00bb \u2705",
+])
+def test_ordinary_unicode_text_is_accepted(text):
+    assert validate_change_arguments({"document_id": "public-roadmap", "proposed_text": text})[1] == text
+
+
 def test_pending_change_cannot_be_modified(demo_contexts):
     change = build_pending_change(
         demo_contexts["alice"], _call(document_id="public-roadmap", proposed_text=TEXT)
@@ -139,6 +162,8 @@ def test_unknown_or_altered_document_is_refused(document_id):
     "", "   ", "\n\t ", None, 12, ["text"], {"text": TEXT}, b"bytes",
     "a" * (PROPOSED_TEXT_MAX_LENGTH + 1),
     "hidden\x00null", "escape \x1b[31m red", "bell\x07", "delete\x7f",
+    "lone surrogate \ud800", "zero\u200bwidth", "bidi \u202eoverride", "c1 \x85 control",
+    "word\u2060joiner", "bom \ufeff", "private use \ue000", "unassigned \U000e0080",
 ])
 def test_bad_proposed_text_is_refused(text):
     with pytest.raises(InvalidChangeRequest):

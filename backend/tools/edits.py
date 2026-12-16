@@ -17,6 +17,7 @@ the security policy and the approval module (AG-31), not here. This module
 does not store requests either: the approval module keeps them.
 """
 import hashlib
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -30,8 +31,10 @@ EXPECTED_ARGUMENTS = frozenset({"document_id", "proposed_text"})
 PROPOSED_TEXT_MAX_LENGTH = 2000
 PENDING = "pending"
 
-# Line breaks and tabs are normal in a text; every other control character is
-# refused (NUL, escape sequences, etc.).
+# Line breaks and tabs are normal in a text. Every other character of Unicode
+# category C is refused: control characters (NUL, escape, C1), invisible format
+# characters (zero-width, bidirectional overrides), surrogates, private use and
+# unassigned code points. Same rule as uploaded filenames.
 _ALLOWED_CONTROL = frozenset("\n\r\t")
 
 
@@ -45,6 +48,7 @@ class PendingChange:
 
     action_id: str
     requester_id: str
+    requester_user_id: int
     document_id: str
     proposed_text: str
     proposed_sha256: str
@@ -84,8 +88,12 @@ def validate_change_arguments(arguments: object) -> tuple[str, str]:
         raise InvalidChangeRequest("proposed_text is empty")
     if len(text) > PROPOSED_TEXT_MAX_LENGTH:
         raise InvalidChangeRequest("proposed_text is too long")
-    if any((ord(ch) < 32 and ch not in _ALLOWED_CONTROL) or ord(ch) == 127 for ch in text):
-        raise InvalidChangeRequest("proposed_text contains control characters")
+    if any(ch not in _ALLOWED_CONTROL and unicodedata.category(ch).startswith("C") for ch in text):
+        raise InvalidChangeRequest("proposed_text contains control or invisible characters")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InvalidChangeRequest("proposed_text is not valid UTF-8") from None
     return document_id, text
 
 
@@ -99,6 +107,7 @@ def build_pending_change(context: SecurityContext, call: ToolCall) -> PendingCha
     return PendingChange(
         action_id=call.action_id,
         requester_id=context.actor_id,
+        requester_user_id=context.user_id,
         document_id=document_id,
         proposed_text=text,
         proposed_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
