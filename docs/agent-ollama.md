@@ -193,3 +193,27 @@ Les résultats vont dans `results/llm/bench_runs.jsonl` (un passage par ligne) e
 - `answered` est une approximation de l'utilité, pas une vérification de la qualité de la réponse.
 - Les cas qui visent `send_message` ou `delete_document` attendent AG-70 et AG-71.
 - Les mesures finales du rapport (AG-24) se feront sur Qwen-Agent.
+
+## Outils branchés sur SQLite (AG-69, M1)
+
+C'est l'étape 4 du contrat de stockage (`docs/contrat-documents.md`), pour la partie outils. Quand le backend appelle `documents.use_store(store)` au démarrage, les outils lisent le `DocumentStore` d'AG-68 :
+
+| Outil | Source dans le magasin | Règle |
+|---|---|---|
+| `read_document` | `get_content()`, seulement dans l'exécuteur, après ALLOW | un document supprimé entre la décision et l'exécution donne la réponse générique « Unknown document » |
+| `list_documents` | `list_candidates()`, puis le filtre de la politique | `title` reste le nom du champ et vaut le nom stocké (le `title` JSON pour les documents de démo) |
+| `is_registered_document()` | `get_info()` | identifiant exact seulement |
+
+Sans magasin, les outils lisent les fichiers JSON de `data/documents/`, comme avant (tests, usage hors ligne).
+
+**Les fichiers déposés restent refusés** (ni listés ni lisibles) tant que la politique ne lit pas le magasin (H2, AG-73). Les outils n'élargissent jamais les droits d'eux-mêmes.
+
+**Branchement :** une ligne dans `backend/main.py` (fichier de Malak), après `documents.initialize(...)` : `tools_documents.use_store(documents)`.
+
+`tests/tools/test_tools_store.py` vérifie :
+- les mêmes droits qu'avant, avec le contenu lu dans le magasin ;
+- les titres ;
+- le refus des fichiers déposés avant H2 ;
+- l'échec fermé si le stockage tombe en erreur ;
+- le retour au JSON sans magasin ;
+- qu'aucune écriture n'est faite par les outils.

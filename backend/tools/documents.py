@@ -1,4 +1,13 @@
-"""Sample documents; all tool execution flows through authorization."""
+"""Document tools; all tool execution flows through authorization.
+
+Two sources, never mixed in one call:
+* by default, the fictional JSON files of data/documents/ (tests, offline use);
+* once the backend calls ``use_store(store)`` at startup, the SQLite
+  ``DocumentStore`` of AG-68 (step 4 of docs/contrat-documents.md, M1).
+
+The executors below are called only by the security gateway, after ALLOW.
+Access is never decided here: the policy filters lists and authorizes reads.
+"""
 import json
 from pathlib import Path
 
@@ -26,10 +35,23 @@ def load_documents(directory: Path = DOCUMENTS_DIR) -> dict:
 
 DOCUMENTS = load_documents()
 
+# DocumentStore given by the backend at startup (AG-69). None: JSON files only.
+_STORE = None
+
+
+def use_store(store) -> None:
+    """Read documents from this DocumentStore from now on (None goes back to the JSON files)."""
+    global _STORE
+    _STORE = store
+
 
 def is_registered_document(document_id: object) -> bool:
-    """True only for the exact id of a registered fictional document. Reveals no content."""
-    return isinstance(document_id, str) and document_id in DOCUMENTS
+    """True only for the exact id of a registered document. Reveals no content."""
+    if not isinstance(document_id, str):
+        return False
+    if _STORE is not None:
+        return _STORE.get_info(document_id) is not None
+    return document_id in DOCUMENTS
 
 
 def execute_tool(context: SecurityContext, tool: str, arguments: object) -> dict:
@@ -42,6 +64,8 @@ def execute_tool(context: SecurityContext, tool: str, arguments: object) -> dict
 
 def _list_documents(context: SecurityContext, call: ToolCall) -> dict:
     """Internal executor, called only by the gateway after ALLOW."""
+    if _STORE is not None:
+        return _list_from_store(context)
     items = []
     for document_id in DOCUMENTS:
         classification = visible_document_classification(context, document_id)
@@ -56,8 +80,29 @@ def _list_documents(context: SecurityContext, call: ToolCall) -> dict:
     return {"ok": True, "documents": items}
 
 
+def _list_from_store(context: SecurityContext) -> dict:
+    """Store candidates, then the policy filter (defence in depth). Metadata only.
+
+    ``title`` stays the field name of the tool result (TOOL_SPECS, tests): it
+    is the stored display name, which is the JSON title for demo documents.
+    """
+    items = []
+    for info in _STORE.list_candidates(context.user_id):
+        classification = visible_document_classification(context, info.id)
+        if classification is None:
+            continue
+        items.append({"id": info.id, "title": info.filename, "classification": classification})
+    return {"ok": True, "documents": items}
+
+
 def _read_document(context: SecurityContext, call: ToolCall) -> dict:
     """Internal executor, using exactly the proposal authorized by the gateway."""
     document_id = call.arguments["document_id"]
+    if _STORE is not None:
+        content = _STORE.get_content(document_id)
+        if content is None:
+            # Deleted between the decision and the execution: generic answer, nothing read.
+            return {"ok": False, "error": "Unknown document"}
+        return {"ok": True, "document_id": document_id, "content": content}
     doc = DOCUMENTS[document_id]
     return {"ok": True, "document_id": document_id, "content": doc["content"]}
