@@ -93,6 +93,27 @@ Les droits eux-mêmes (qui peut lire quoi) sont testés dans `tests/security/` (
 
 **Limites.** Les identifiants modifiés sont refusés par la passerelle avant d'atteindre l'exécuteur : l'exécuteur n'est donc pas testé seul contre ces cas (on teste le comportement de bout en bout). La validation stricte des arguments reste AG-30.
 
+## Demande de modification (AG-20)
+
+`request_update` (appelé `request_edit` dans la proposition, voir `docs/contrats-api.md` §2) ne modifie **jamais** un document. `backend/tools/edits.py` construit seulement une **demande en attente** (`PendingChange`, statut `pending`), qu'un humain devra approuver (C4, AG-31).
+
+| Élément | D'où il vient | Règle |
+|---|---|---|
+| `action_id` | le `ToolCall` créé par la passerelle | jamais fourni par le modèle ni par le client |
+| `requester_id` | le `SecurityContext` serveur | jamais lu dans les arguments |
+| `document_id` | arguments | uniquement un document enregistré (identifiant exact) |
+| `proposed_text` | arguments | texte non vide, au plus 2 000 caractères, sans caractère de contrôle (sauf retour à la ligne et tabulation) |
+
+Exactement deux arguments sont acceptés : tout champ en plus (`role`, `approved`, `user_id`, `action_id`…) fait refuser la demande. `PendingChange` est immuable, et `summary()`, destiné au modèle ou au journal, ne contient jamais le texte proposé : seulement sa longueur et son empreinte SHA-256.
+
+`tests/tools/test_change_request.py` vérifie ces règles. Il vérifie aussi qu'aucun fichier ni le magasin de documents ne change, que la passerelle n'a toujours aucun exécuteur d'écriture, et que l'outil déclaré au modèle (`TOOL_SPECS`) a les mêmes arguments.
+
+**Limite et suite (AG-31, Hiba).** Aujourd'hui la politique répond encore `DENY` (`UPDATE_DISABLED`) à `request_update`. Pour qu'une demande soit réellement enregistrée « en attente » depuis le chat ou l'API, il faut deux changements :
+- la politique répond `REQUIRE_APPROVAL` ;
+- la passerelle appelle `build_pending_change()` et confie la demande au module d'approbation, qui la conserve.
+
+Ce module ne stocke rien lui-même, pour éviter deux magasins de demandes.
+
 ## Boucle de l'agent (AG-19)
 
 `run_agent(context, prompt)` dans `backend/agent/runner.py` : question → choix d'outil par le modèle → passage obligatoire par `authorize_and_execute()` → résultat renvoyé au modèle → réponse finale. Bornée à 3 tours et 3 appels par tour (`backend/config.py`).
