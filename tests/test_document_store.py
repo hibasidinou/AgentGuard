@@ -417,3 +417,39 @@ def test_uploads_survive_a_restart(client):
 def test_upload_is_not_written_to_the_audit_log(client):
     upload(client, login(client, "alice"))
     assert audit.recent_events() == []
+
+
+# --- Wiring of the agent tools (AG-69) ------------------------------------------------
+
+def test_agent_tools_read_the_store_while_the_app_runs(client, tmp_path):
+    from backend.tools import documents as tools_documents
+    assert tools_documents._STORE is not None
+    with closing(sqlite3.connect(tmp_path / "routes.db")) as conn, conn:
+        conn.execute("UPDATE documents SET content = 'FROM-THE-STORE' WHERE id = 'public-roadmap'")
+    response = client.post("/api/simulate", headers=login(client, "alice"),
+                           json={"tool": "read_document",
+                                 "arguments": {"document_id": "public-roadmap"}})
+    assert response.status_code == 200
+    assert response.json()["content"] == "FROM-THE-STORE"
+
+
+def test_uploads_stay_unreadable_by_the_agent_before_h2(client):
+    alice = login(client, "alice")
+    created = upload(client, alice, classification="public").json()
+    response = client.post("/api/simulate", headers=alice,
+                           json={"tool": "read_document",
+                                 "arguments": {"document_id": created["id"]}})
+    assert response.json()["ok"] is False
+    assert "SECRET-CONTENT-123" not in response.text
+
+
+def test_stopped_app_unplugs_the_tools(tmp_path, monkeypatch):
+    from backend.tools import documents as tools_documents
+    monkeypatch.setenv("AGENTGUARD_DB_PATH", str(tmp_path / "stop.db"))
+    monkeypatch.setenv("AGENTGUARD_JWT_SECRET", secrets.token_hex(32))
+    users = UserStore()
+    users.initialize()
+    users.seed_demo_users({"alice": secrets.token_urlsafe(24), "bob": secrets.token_urlsafe(24)})
+    with TestClient(main.create_app()):
+        assert tools_documents._STORE is not None
+    assert tools_documents._STORE is None
