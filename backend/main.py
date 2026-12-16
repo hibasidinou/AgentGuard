@@ -87,7 +87,8 @@ async def lifespan(app: FastAPI):
     # Startup fails closed if provisioning, storage or the signing key is invalid.
     app.state.sessions = initialize_auth()
     # AG-37: events are saved in SQLite and the newest ones are loaded back.
-    # Startup stops if the event table cannot be opened or holds an invalid row.
+    # Startup stops if the event table cannot be opened or a loaded recent
+    # event is invalid. Older rows outside the cache window are not scanned.
     try:
         open_storage(database_path())
     except (sqlite3.Error, OSError, ValueError):
