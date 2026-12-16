@@ -43,6 +43,8 @@ The **simulation endpoint works without Ollama**. Sign in via `POST /api/auth/lo
 
 Pre-built simulated calls (legitimate reads, restricted document, injected document, update request, unknown tool, wrong argument type, identity spoofing) are listed by `GET /api/simulate/presets` and run with `POST /api/simulate/presets/{id}`. They go through the same security gateway as the agent, so they get the same decision and the same log event as if Qwen3 had proposed them (see `backend/simulation.py`).
 
+Text files are uploaded with `POST /api/documents` (`filename`, `classification` = `public`, `private` or `confidential`, `content`) and listed with `GET /api/documents`. They are stored in the `documents` table of the same SQLite file; the owner always comes from the session, and no route returns file content. See the [documents storage contract](docs/contrat-documents.md) and the [document routes](docs/contrats-api.md#8-document-routes-ag-68).
+
 ## Optional real AI agent
 1. Install Ollama: https://ollama.com
 2. Run: `ollama pull qwen3:1.7b`

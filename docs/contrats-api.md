@@ -190,3 +190,30 @@ changed by this contract.
   infinite or missing values where they make no sense;
 - an event cannot carry a prompt, arguments or document content;
 - tool names and roles stay identical to `backend/main.py` and the user store.
+
+## 8. Document routes (AG-68)
+
+Full rules in [`docs/contrat-documents.md`](contrat-documents.md); code in
+`backend/storage/document_store.py` and `backend/main.py`, tests in
+`tests/test_document_store.py`. Both routes need a signed-in user and answer
+with `Cache-Control: no-store`. Error messages are fixed and never repeat the
+input.
+
+| Route | Body | Success |
+|---|---|---|
+| `POST /api/documents` | `{"filename", "classification", "content"}` (strict, no other field) | `201` with `id`, `filename`, `classification`, `size`, `sha256`, `created_at`, `mine` |
+| `GET /api/documents` | none | `200` with `{"documents": [...]}`: `id`, `filename`, `classification`, `size`, `created_at`, `mine`, newest first |
+
+The owner is always the signed-in user. No route returns `owner_id` or the
+file content: content is read only by the agent, through the gateway.
+
+| Case | Status | Body |
+|---|---|---|
+| Not signed in | `401` | as for the other routes |
+| Unknown field (e.g. `owner_id`), wrong type, invalid classification | `422` | `{"detail": "Invalid request"}` |
+| Empty, too large, not text, bad filename | `422` | `{"detail": "File rejected"}` |
+| Quota reached | `409` | `{"detail": "Upload quota reached"}` |
+| Request body above 256 KB | `413` | `{"detail": "Request too large"}` |
+| Storage error | `503` | `{"detail": "Document storage unavailable"}` |
+
+Uploads are not audit events (decision D9): the log keeps only tool calls.

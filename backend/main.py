@@ -1,4 +1,4 @@
-"""AgentGuard FastAPI backend: chat, simulation, health and events (AG-34).
+"""AgentGuard FastAPI backend: chat, simulation, documents, health and events (AG-34, AG-68).
 
 Every route except /api/health requires a signed-in user. The user and the
 role always come from the server-side session (AuthenticatedContext), never
@@ -9,13 +9,16 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Path, Response
+from fastapi import FastAPI, HTTPException, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.runner import run_agent
-from backend.config import CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, database_path
+from backend.config import (
+    CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
+)
 from backend.monitoring.audit import (
     alerts, close_storage, open_storage, recent_events, request_scope,
 )
@@ -25,7 +28,12 @@ from backend.security.auth.http import (
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
+from backend.security.policy import get_document_classification, visible_document_classification
 from backend.simulation import list_presets, run_preset
+from backend.storage.document_store import (
+    DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
+)
+from backend.tools.documents import load_documents
 
 # Roles allowed to see the events of every user. Others only see their own.
 EVENTS_ALL_USERS_ROLES = frozenset({"manager"})
@@ -46,6 +54,15 @@ class ChatRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=CHAT_PROMPT_MAX_LENGTH)
 
 
+class UploadRequest(BaseModel):
+    """One text file read by the browser. The owner always comes from the session."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    filename: str
+    classification: Literal["public", "private", "confidential"]
+    content: str
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     application: str
@@ -60,6 +77,75 @@ _ERROR_OLLAMA = {
     502: {"description": "Ollama returned an error"},
     503: {"description": "Ollama not started, model missing, or answer too slow"},
 }
+
+
+_ERROR_DOCUMENTS = {503: {"description": "Document storage unavailable"}}
+
+
+class UploadSizeLimitMiddleware:
+    """Refuse an upload request body above the limit, before JSON parsing (AG-68).
+
+    The body is read in chunks and counted, so a missing or false
+    Content-Length header does not help to send more.
+    """
+
+    def __init__(self, app, path: str = "/api/documents",
+                 max_bytes: int = DOCUMENT_UPLOAD_MAX_REQUEST_BYTES):
+        self.app = app
+        self.path = path
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != self.path:
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self.max_bytes):
+            await self._too_large(scope, receive, send)
+            return
+        body = bytearray()
+        more = True
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > self.max_bytes:
+                await self._too_large(scope, receive, send)
+                return
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    @staticmethod
+    async def _too_large(scope, receive, send):
+        response = JSONResponse(status_code=413, content={"detail": "Request too large"},
+                                headers={"Cache-Control": "no-store"})
+        await response(scope, receive, send)
+
+
+def demo_documents() -> list[DemoDocument]:
+    """The demo documents (data/documents/*.json) with their current classification.
+
+    The title of the JSON file becomes the filename. Fails closed if a demo
+    document has no known classification.
+    """
+    demos = []
+    for document_id, document in load_documents().items():
+        classification = get_document_classification(document_id)
+        if classification is None:
+            raise ValueError("Demo document without a classification")
+        demos.append(DemoDocument(document_id, document["title"], classification,
+                                  document["content"]))
+    return demos
 
 
 class RequestIdMiddleware:
@@ -93,10 +179,19 @@ async def lifespan(app: FastAPI):
         open_storage(database_path())
     except (sqlite3.Error, OSError, ValueError):
         raise RuntimeError("Audit storage initialization failed") from None
+    # AG-68: documents table in the same file, demo documents loaded into it.
+    try:
+        documents = DocumentStore(database_path())
+        documents.initialize(demo_documents())
+    except (sqlite3.Error, OSError, ValueError):
+        close_storage()
+        raise RuntimeError("Document storage initialization failed") from None
+    app.state.documents = documents
     try:
         yield
     finally:
         close_storage()
+        del app.state.documents
         del app.state.sessions
 
 
@@ -111,6 +206,8 @@ def create_app() -> FastAPI:
         ),
         lifespan=lifespan,
     )
+    # Added first, so it runs inside CORS: a 413 answer keeps the CORS headers.
+    application.add_middleware(UploadSizeLimitMiddleware)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=list(CORS_ALLOWED_ORIGINS),
@@ -171,6 +268,28 @@ def create_app() -> FastAPI:
         ),
     )
     application.add_api_route(
+        "/api/documents", upload_document, methods=["POST"], tags=["documents"],
+        status_code=201,
+        responses={**_ERROR_401, **_ERROR_422, **_ERROR_DOCUMENTS,
+                   409: {"description": "Upload quota reached"},
+                   413: {"description": "Request too large"}},
+        summary="Upload one text file",
+        description=(
+            "Signed-in users only. Body: `filename`, `classification` (`public`, `private` "
+            "or `confidential`) and `content` (UTF-8 text). The owner is always the "
+            "signed-in user. Returns the metadata of the new document, never its content."
+        ),
+    )
+    application.add_api_route(
+        "/api/documents", list_user_documents, methods=["GET"], tags=["documents"],
+        responses={**_ERROR_401, **_ERROR_503_AUTH, **_ERROR_DOCUMENTS},
+        summary="List the documents I may see",
+        description=(
+            "Signed-in users only. My own files, public files and the demo documents my "
+            "role may see, newest first. Metadata only: no route returns file content."
+        ),
+    )
+    application.add_api_route(
         "/api/chat", chat, methods=["POST"], tags=["agent"],
         responses={**_ERROR_401, **_ERROR_422, **_ERROR_OLLAMA},
         summary="Ask the agent",
@@ -221,6 +340,62 @@ def simulate_preset(
         raise HTTPException(status_code=404, detail="Unknown preset",
                             headers={"Cache-Control": "no-store"})
     return result
+
+
+def _storage_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail="Document storage unavailable",
+                         headers={"Cache-Control": "no-store"})
+
+
+def _document_item(info: DocumentInfo, context: SecurityContext) -> dict:
+    """Public view of a document: no owner_id, no content."""
+    return {
+        "id": info.id,
+        "filename": info.filename,
+        "classification": info.classification,
+        "size": info.size,
+        "created_at": info.created_at,
+        "mine": info.owner_id == context.user_id,
+    }
+
+
+def upload_document(upload: UploadRequest, context: AuthenticatedContext,
+                    request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        info = request.app.state.documents.add(
+            context.user_id, upload.filename, upload.classification, upload.content,
+        )
+    except QuotaExceeded:
+        raise HTTPException(status_code=409, detail="Upload quota reached",
+                            headers={"Cache-Control": "no-store"}) from None
+    except UploadRejected:
+        raise HTTPException(status_code=422, detail="File rejected",
+                            headers={"Cache-Control": "no-store"}) from None
+    except sqlite3.Error:
+        raise _storage_unavailable() from None
+    return {**_document_item(info, context), "sha256": info.sha256}
+
+
+def can_see_document(context: SecurityContext, info: DocumentInfo) -> bool:
+    """Who may see a document in the list (P1 rules, before H2 moves them to the policy).
+
+    Demo documents: the existing AG-26 role matrix. Uploads: the owner, or
+    everyone if public. Private and confidential files of others never appear.
+    """
+    if info.owner_id is None:
+        return visible_document_classification(context, info.id) is not None
+    return info.owner_id == context.user_id or info.classification == "public"
+
+
+def list_user_documents(context: AuthenticatedContext, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        candidates = request.app.state.documents.list_candidates(context.user_id)
+    except sqlite3.Error:
+        raise _storage_unavailable() from None
+    return {"documents": [_document_item(info, context)
+                          for info in candidates if can_see_document(context, info)]}
 
 
 def chat(request: ChatRequest, context: AuthenticatedContext, response: Response):
