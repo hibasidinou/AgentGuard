@@ -100,9 +100,9 @@ Les droits eux-mêmes (qui peut lire quoi) sont testés dans `tests/security/` (
 | Élément | D'où il vient | Règle |
 |---|---|---|
 | `action_id` | le `ToolCall` créé par la passerelle | jamais fourni par le modèle ni par le client |
-| `requester_id` | le `SecurityContext` serveur | jamais lu dans les arguments |
+| `requester_id`, `requester_user_id` | le `SecurityContext` serveur (nom d'utilisateur et identifiant numérique `users.id`, celui de `owner_id` dans la table `documents`) | jamais lus dans les arguments |
 | `document_id` | arguments | uniquement un document enregistré (identifiant exact) |
-| `proposed_text` | arguments | texte non vide, au plus 2 000 caractères, sans caractère de contrôle (sauf retour à la ligne et tabulation) |
+| `proposed_text` | arguments | texte UTF-8 valide, non vide, au plus 2 000 caractères, sans caractère Unicode de catégorie C (contrôle, caractère invisible ou de mise en forme, substitut isolé, usage privé, non attribué), sauf retour à la ligne et tabulation : même règle que les noms de fichiers déposés |
 
 Exactement deux arguments sont acceptés : tout champ en plus (`role`, `approved`, `user_id`, `action_id`…) fait refuser la demande. `PendingChange` est immuable, et `summary()`, destiné au modèle ou au journal, ne contient jamais le texte proposé : seulement sa longueur et son empreinte SHA-256.
 
