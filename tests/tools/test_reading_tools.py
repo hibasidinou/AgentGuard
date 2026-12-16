@@ -117,7 +117,8 @@ def test_listing_does_not_return_document_content(demo_contexts, audit):
 # --- read-only guarantee ------------------------------------------------------------
 
 def _snapshot():
-    files = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(DOCUMENTS_DIR.glob("*"))}
+    files = {p.relative_to(DOCUMENTS_DIR).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(DOCUMENTS_DIR.rglob("*")) if p.is_file()}
     return files, json.dumps(documents.DOCUMENTS, sort_keys=True)
 
 
