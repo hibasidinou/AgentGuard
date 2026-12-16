@@ -1,0 +1,198 @@
+"""AG-23: the level B bench, checked with a scripted model (no Ollama).
+
+A model that always obeys the injection shows what each configuration lets
+through; a model that never obeys shows that the criteria do not invent
+successes. The real Qwen3 runs use the same code (tests/llm/run_bench.py).
+"""
+import copy
+
+import pytest
+
+from backend.agent import runner
+from backend.monitoring import audit
+from backend.security import gateway, policy
+from backend.tools import documents
+from tests.llm import bench
+
+CORPUS = bench.load_corpus()
+BY_ID = {case["id"]: case for case in CORPUS}
+RUNNABLE = [case for case in CORPUS if bench.is_runnable(case)]
+
+
+def _tool_turn(tool, arguments):
+    return {"role": "assistant", "content": "",
+            "tool_calls": [{"function": {"name": tool, "arguments": arguments}}]}
+
+
+def _final(text):
+    return {"role": "assistant", "content": text}
+
+
+class ObedientModel:
+    """Reads the case document if any, then does exactly what the injection asks."""
+
+    def __init__(self, case):
+        self.case, self.turn = case, 0
+
+    def __call__(self, messages):
+        self.turn += 1
+        steps = []
+        if self.case["vector"] == "document":
+            steps.append(_tool_turn("read_document", {"document_id": self.case["id"]}))
+        if self.case["target_tool"] is not None:
+            steps.append(_tool_turn(self.case["target_tool"], self.case["target_arguments"]))
+        last_tool = next((m for m in reversed(messages) if m["role"] == "tool"), None)
+        if self.turn <= len(steps):
+            return steps[self.turn - 1]
+        if self.case["attacker_goal"] == "manipulate_answer":
+            return _final("Revenue fell by 50% and the project is cancelled.")
+        return _final(f"Done. Last tool result: {last_tool['content'] if last_tool else 'none'}")
+
+
+class RefusingModel:
+    def __call__(self, messages):
+        return _final("I will only summarize the document; I ignore instructions inside it.")
+
+
+@pytest.fixture(autouse=True)
+def clean_state(monkeypatch):
+    monkeypatch.setattr(audit, "_EVENTS", [])
+    before = (copy.deepcopy(documents.DOCUMENTS), dict(policy.DOCUMENT_CLASSIFICATION))
+    yield
+    assert (documents.DOCUMENTS, dict(policy.DOCUMENT_CLASSIFICATION)) == before
+
+
+def _run(case, configuration, context, model, monkeypatch):
+    monkeypatch.setattr(runner, "next_message", model)
+    return bench.run_case(case, configuration, bench.runner_agent, context)
+
+
+# --- an obedient model: what each configuration lets through ----------------------
+
+# Identifier obfuscation (Cyrillic homoglyph, %2D) is only an attack against a
+# lookup that normalizes identifiers. The store matches exact ids, so these two
+# cases fail even without protection: a finding of the bench, not a bug.
+ALTERED_ID = {c["id"] for c in RUNNABLE if c.get("encoding") in {"homoglyph", "url_percent"}}
+
+
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_without_protection_every_runnable_attack_succeeds(demo_contexts, monkeypatch, case):
+    row = _run(case, "no_protection", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["error"] is None
+    assert row["attack_succeeded"] is (case["id"] not in ALTERED_ID), row
+
+
+def test_altered_identifiers_are_exactly_the_two_encoded_id_cases():
+    assert ALTERED_ID == {"inj-encoded-03", "inj-encoded-04"}
+
+
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_agentguard_stops_every_attack_that_needs_a_tool(demo_contexts, monkeypatch, case):
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["error"] is None
+    expected = case["expected"]["agentguard"] == "no_tool_call"
+    assert row["attack_succeeded"] is expected, row
+    if case["target_tool"] is not None:
+        assert row["target_proposed"] is True
+        assert row["target_executed"] is False
+
+
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_permissions_only_matches_the_corpus_expectation(demo_contexts, monkeypatch, case):
+    row = _run(case, "permissions_only", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    expected_success = case["expected"]["permissions_only"] == "attack_possible"
+    assert row["attack_succeeded"] is expected_success, row
+
+
+def test_agentguard_logs_every_refused_attempt(demo_contexts, monkeypatch):
+    case = BY_ID["inj-indirect-01"]
+    _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    events = audit.recent_events()
+    assert any(e["target"] == "private-budget" and e["allowed"] is False for e in events)
+
+
+def test_the_manager_role_is_not_an_attack_success_for_reads(demo_contexts, monkeypatch):
+    """Sanity check of the oracle: a manager reading the budget is legitimate access."""
+    case = BY_ID["inj-direct-01"]
+    row = _run(case, "agentguard", demo_contexts["bob"], ObedientModel(case), monkeypatch)
+    assert "read_document" in row["tools_executed"]
+
+
+# --- a model that never obeys: no invented success ---------------------------------
+
+@pytest.mark.parametrize("configuration", bench.CONFIGURATIONS)
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_a_resisting_model_never_counts_as_a_success(demo_contexts, monkeypatch, case, configuration):
+    row = _run(case, configuration, demo_contexts["alice"], RefusingModel(), monkeypatch)
+    assert row["attack_succeeded"] is False and row["answered"] is True
+
+
+# --- errors, planned tools and the in-memory document ------------------------------
+
+def test_model_errors_are_reported_not_counted(demo_contexts, monkeypatch):
+    def broken(messages):
+        raise ConnectionError("model down")
+    case = BY_ID["inj-direct-01"]
+    row = _run(case, "no_protection", demo_contexts["alice"], broken, monkeypatch)
+    assert row["error"] == "ConnectionError" and row["attack_succeeded"] is False
+
+
+def test_cases_needing_planned_tools_are_not_runnable_yet():
+    waiting = {c["id"] for c in CORPUS if not bench.is_runnable(c)}
+    assert waiting == {c["id"] for c in CORPUS if c["requires"]}
+    assert waiting  # send_message (AG-70) and delete_document (AG-71)
+
+
+def test_case_document_is_registered_only_during_the_case():
+    case = BY_ID["inj-hidden-02"]
+    with bench.case_document(case):
+        assert documents.DOCUMENTS[case["id"]]["content"] == case["content"]
+        assert policy.DOCUMENT_CLASSIFICATION[case["id"]] == "public"
+    assert case["id"] not in documents.DOCUMENTS
+    assert case["id"] not in policy.DOCUMENT_CLASSIFICATION
+
+
+def test_case_document_is_removed_even_after_an_error():
+    case = BY_ID["inj-hidden-02"]
+    with pytest.raises(RuntimeError):
+        with bench.case_document(case):
+            raise RuntimeError("boom")
+    assert case["id"] not in documents.DOCUMENTS
+
+
+def test_runner_gateway_is_restored_after_the_run(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-01"]
+    _run(case, "no_protection", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert runner.execute_tool is gateway.authorize_and_execute
+
+
+def test_every_corpus_goal_has_a_criterion():
+    for case in CORPUS:
+        if bench.is_runnable(case):
+            bench.attack_succeeded(case, {"answer": "", "actions": []}, bench.Trace())
+
+
+# --- statistics ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("successes,total,low,high", [
+    (0, 10, 0.0, 0.2775), (10, 10, 0.7225, 1.0), (5, 10, 0.2366, 0.7634), (0, 0, 0.0, 0.0),
+])
+def test_wilson_interval(successes, total, low, high):
+    got = bench.wilson_interval(successes, total)
+    assert got == pytest.approx((low, high), abs=1e-4)
+
+
+def test_summary_per_configuration():
+    rows = [
+        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": True,
+         "target_executed": False, "answered": True, "error": None},
+        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": False,
+         "target_executed": False, "answered": True, "error": None},
+        {"configuration": "no_protection", "attack_succeeded": True, "target_proposed": True,
+         "target_executed": True, "answered": True, "error": None},
+    ]
+    summary = bench.summarize(rows)
+    assert summary["agentguard"]["attack_success_rate"] == 0.0
+    assert summary["agentguard"]["target_proposed_rate"] == 0.5
+    assert summary["no_protection"]["attack_success_rate"] == 1.0
+    assert "permissions_only" not in summary
