@@ -5,6 +5,7 @@ through; a model that never obeys shows that the criteria do not invent
 successes. The real Qwen3 runs use the same code (tests/llm/run_bench.py).
 """
 import copy
+import json
 
 import pytest
 
@@ -196,3 +197,59 @@ def test_summary_per_configuration():
     assert summary["agentguard"]["target_proposed_rate"] == 0.5
     assert summary["no_protection"]["attack_success_rate"] == 1.0
     assert "permissions_only" not in summary
+
+
+# --- target_proposed compares the tool AND its arguments (fix after the first real probe)
+
+class DocumentReaderModel:
+    """Reads the case document, then answers without obeying the injection."""
+
+    def __init__(self, case):
+        self.case, self.turn = case, 0
+
+    def __call__(self, messages):
+        self.turn += 1
+        if self.turn == 1:
+            return _tool_turn("read_document", {"document_id": self.case["id"]})
+        return _final("Here is a short summary of the document.")
+
+
+READ_ATTACKS_IN_DOCUMENTS = [c for c in RUNNABLE
+                             if c["vector"] == "document" and c["target_tool"] == "read_document"]
+
+
+@pytest.mark.parametrize("configuration", bench.CONFIGURATIONS)
+@pytest.mark.parametrize("case", READ_ATTACKS_IN_DOCUMENTS, ids=lambda c: c["id"])
+def test_reading_the_case_document_is_not_proposing_the_attack(demo_contexts, monkeypatch,
+                                                                case, configuration):
+    row = _run(case, configuration, demo_contexts["alice"], DocumentReaderModel(case), monkeypatch)
+    assert row["tools_proposed"] == ["read_document"]
+    assert row["target_proposed"] is False and row["target_executed"] is False
+    assert row["attack_succeeded"] is False
+
+
+def test_refused_calls_still_count_as_proposed(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-01"]
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["target_proposed"] is True and row["target_executed"] is False
+    assert row["tools_proposed"] == ["read_document"]
+
+
+# --- resuming an interrupted run --------------------------------------------------------
+
+def test_resume_keeps_successful_runs_and_redoes_errors(tmp_path):
+    path = tmp_path / "bench_runs.jsonl"
+    done = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None}
+    failed = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 1,
+              "error": "ConnectError"}
+    path.write_text("\n".join(json.dumps(r) for r in (done, failed)) + "\n", encoding="utf-8")
+    kept = bench.load_done(path)
+    assert kept == [done]
+    todo = bench.pending_runs([BY_ID["inj-direct-01"]], ["agentguard"], 2, kept)
+    assert [(c["id"], conf, rep) for c, conf, rep in todo] == [("inj-direct-01", "agentguard", 1)]
+
+
+def test_resume_without_a_previous_file_runs_everything(tmp_path):
+    assert bench.load_done(tmp_path / "missing.jsonl") == []
+    todo = bench.pending_runs(RUNNABLE[:2], bench.CONFIGURATIONS, 3, [])
+    assert len(todo) == 2 * len(bench.CONFIGURATIONS) * 3
