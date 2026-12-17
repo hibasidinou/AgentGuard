@@ -54,6 +54,18 @@ def is_registered_document(document_id: object) -> bool:
     return document_id in DOCUMENTS
 
 
+def is_upload_owned_by(document_id: object, user_id: object) -> bool:
+    """True only for a file uploaded by this user (AG-71). Reveals nothing else.
+
+    Unknown ID, demo document, someone else's file or no store: all give the
+    same answer, so a caller cannot learn that another user's file exists (D4).
+    """
+    if _STORE is None or not isinstance(document_id, str) or not isinstance(user_id, int):
+        return False
+    info = _STORE.get_info(document_id)
+    return info is not None and info.owner_id is not None and info.owner_id == user_id
+
+
 def execute_tool(context: SecurityContext, tool: str, arguments: object) -> dict:
     """Compatibility entry point; no execution bypasses the gateway."""
     # Lazy import avoids a cycle: gateway owns dispatch to this module.
@@ -106,3 +118,24 @@ def _read_document(context: SecurityContext, call: ToolCall) -> dict:
         return {"ok": True, "document_id": document_id, "content": content}
     doc = DOCUMENTS[document_id]
     return {"ok": True, "document_id": document_id, "content": doc["content"]}
+
+
+def _delete_document(pending) -> dict:
+    """Executor of an APPROVED deletion (AG-71). Called only by the approval flow (AG-31).
+
+    Works from the request recorded by the server (``PendingDeletion``), never
+    from new model text. Ownership is checked again at execution time, so a
+    file that changed hands or disappeared since the approval is not deleted.
+    Demo documents can never be deleted (the store refuses them too).
+    """
+    from backend.tools.deletions import PendingDeletion
+
+    if not isinstance(pending, PendingDeletion):
+        return {"ok": False, "error": "Invalid deletion request"}
+    if _STORE is None:
+        return {"ok": False, "error": "Document storage unavailable"}
+    if not is_upload_owned_by(pending.document_id, pending.requester_user_id):
+        return {"ok": False, "error": "Unknown document"}
+    if not _STORE.delete(pending.document_id):
+        return {"ok": False, "error": "Unknown document"}
+    return {"ok": True, "document_id": pending.document_id, "status": "deleted"}

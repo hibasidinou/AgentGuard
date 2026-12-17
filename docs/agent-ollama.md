@@ -217,3 +217,32 @@ Sans magasin, les outils lisent les fichiers JSON de `data/documents/`, comme av
 - l'échec fermé si le stockage tombe en erreur ;
 - le retour au JSON sans magasin ;
 - qu'aucune écriture n'est faite par les outils.
+
+## Suppression d'un fichier déposé (AG-71, M6)
+
+`delete_document` est une action critique : la suppression n'a lieu qu'après l'approbation du **propriétaire**, vérifiée côté backend (C4, AG-31).
+
+- `backend/tools/deletions.py` : `build_pending_deletion()` construit une demande **en attente** (`PendingDeletion`, immuable) et ne supprime rien.
+  - L'`action_id` vient du `ToolCall` de la passerelle, et le demandeur (nom et `user_id`) du `SecurityContext`.
+  - Un seul argument est accepté : `document_id`. Les champs d'identité ou d'approbation sont refusés.
+  - Seul un fichier **déposé par le demandeur** peut être visé. Un identifiant inconnu, un document de démo et le fichier d'un autre donnent **exactement la même erreur** : la réponse ne révèle jamais qu'un fichier existe (D4). C'est vrai même pour le manager.
+- `documents._delete_document()` est l'exécuteur d'une suppression **déjà approuvée**, appelé seulement par le module d'approbation.
+  - Il n'accepte qu'une `PendingDeletion` enregistrée.
+  - Il revérifie au moment de l'exécution que le fichier existe toujours et appartient toujours au demandeur, ce qui ferme la fenêtre entre la vérification et l'usage.
+  - Il ne supprime jamais un document de démo.
+  - Une deuxième exécution ne supprime rien de plus.
+
+`tests/tools/test_delete_document.py` (33 tests) vérifie :
+- la demande construite par le propriétaire et l'erreur identique dans les autres cas ;
+- les documents de démo jamais visables ;
+- les arguments refusés ;
+- les demandes forgées (fichier d'un autre, document de démo, objet quelconque) qui ne suppriment rien ;
+- l'échec fermé sans magasin ;
+- qu'aujourd'hui la passerelle refuse `delete_document`.
+
+**Suite (Hiba, AG-31) :**
+- la politique classe `delete_document` en `REQUIRE_APPROVAL` ;
+- le module d'approbation conserve la demande, vérifie l'approbation du propriétaire et appelle l'exécuteur ;
+- `_delete_document` est ajouté aux noms interdits du test de sécurité.
+
+L'outil sera proposé au modèle une fois `delete_document` ajouté au contrat (`TOOL_NAMES`). D'ici là, la passerelle le refuse (`UNKNOWN_TOOL`).
