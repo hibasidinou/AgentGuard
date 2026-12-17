@@ -91,9 +91,9 @@ def test_alerts_follow_the_same_visibility_rule(client):
         simulate(client, alice, "private-budget")
 
     bob_alerts = client.get("/api/events", headers=bob).json()["alerts"]
-    assert [a["actor"] for a in bob_alerts] == ["alice"]
+    assert [(a["rule"], a["actor"]) for a in bob_alerts] == [("A1", "alice"), ("A2", "alice")]
     alice_alerts = client.get("/api/events", headers=alice).json()["alerts"]
-    assert [a["actor"] for a in alice_alerts] == ["alice"]
+    assert alice_alerts == bob_alerts
 
 
 def test_intern_does_not_see_alerts_about_others(client, monkeypatch):

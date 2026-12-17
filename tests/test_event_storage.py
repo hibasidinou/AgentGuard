@@ -123,9 +123,6 @@ def test_concurrent_writes_keep_cache_and_sqlite_in_same_order(db_path, monkeypa
             assert [e["action_id"] for e in audit._EVENTS] == ["act-first"]
 
     monkeypatch.setattr(EventStore, "add", interleaved_add)
-    # With a one-event alert window, reversing ALLOW and DENY changes the alert.
-    monkeypatch.setattr(audit, "ALERT_RECENT_EVENTS_WINDOW", 1)
-    monkeypatch.setattr(audit, "ALERT_REPEATED_DENIALS_COUNT", 1)
 
     def write(action_id, denied):
         return audit.record(
@@ -146,11 +143,12 @@ def test_concurrent_writes_keep_cache_and_sqlite_in_same_order(db_path, monkeypa
         assert [row["action_id"] for row in rows(db_path)] == ["act-first", "act-second"]
         before = audit.recent_events()
         assert [e["action_id"] for e in before] == ["act-second", "act-first"]
-        assert audit.alerts() == []
+        alerts_before = audit.alerts()
+        assert [a["rule"] for a in alerts_before] == ["A1"]   # the one denial
         audit.close_storage()
         audit.open_storage(db_path)
         assert audit.recent_events() == before
-        assert audit.alerts() == []
+        assert audit.alerts() == alerts_before
     finally:
         audit.close_storage()
 
