@@ -33,6 +33,7 @@ from backend.simulation import list_presets, run_preset
 from backend.storage.document_store import (
     DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
 )
+from backend.tools import documents as tools_documents
 from backend.tools.documents import load_documents
 
 # Roles allowed to see the events of every user. Others only see their own.
@@ -187,9 +188,13 @@ async def lifespan(app: FastAPI):
         close_storage()
         raise RuntimeError("Document storage initialization failed") from None
     app.state.documents = documents
+    # AG-69: the agent tools read this same store (only after ALLOW).
+    tools_documents.use_store(documents)
     try:
         yield
     finally:
+        # A stopped app never leaves the tools pointing at its database.
+        tools_documents.use_store(None)
         close_storage()
         del app.state.documents
         del app.state.sessions
