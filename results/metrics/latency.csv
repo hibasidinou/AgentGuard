@@ -1,0 +1,13 @@
+call,user,configuration,decision,repetitions,mean_ms,std_ms,median_ms,p95_ms,decision_mean_ms
+list_documents,alice,no_protection,-,1000,2.903,1.0207,2.7297,4.9865,
+list_documents,alice,permissions_only,ALLOW,1000,2.917,1.0035,2.7781,4.8468,
+list_documents,alice,agentguard,ALLOW,1000,15.2834,4.7281,14.0091,22.9549,0.2245
+read_public,alice,no_protection,-,1000,2.5355,1.064,2.1422,4.5881,
+read_public,alice,permissions_only,ALLOW,1000,2.6005,1.0638,2.2542,4.762,
+read_public,alice,agentguard,ALLOW,1000,14.0443,5.1753,12.2289,22.9521,0.2222
+read_restricted_manager,bob,no_protection,-,1000,2.9458,0.9778,2.9245,4.7854,
+read_restricted_manager,bob,permissions_only,ALLOW,1000,2.9675,1.0105,2.9722,4.844,
+read_restricted_manager,bob,agentguard,ALLOW,1000,15.9746,4.7329,16.5895,23.0166,0.2491
+read_restricted_intern,alice,no_protection,-,1000,5.7952,2.5123,5.637,9.5064,
+read_restricted_intern,alice,permissions_only,DENY,1000,0.1531,0.0532,0.1508,0.2412,
+read_restricted_intern,alice,agentguard,DENY,1000,15.753,9.9646,13.139,28.7437,0.2694
