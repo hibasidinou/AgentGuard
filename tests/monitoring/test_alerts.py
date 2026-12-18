@@ -5,7 +5,9 @@ are built by hand in the AuditEvent format, so no server or LLM is needed.
 """
 from datetime import datetime, timedelta, timezone
 
+from backend.agent import runner
 from backend.config import ALERT_REPEATED_DENIALS_COUNT, ALERT_REPEATED_DENIALS_WINDOW_SECONDS
+from backend.monitoring import audit
 from backend.monitoring.alerts import compute_alerts
 
 START = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
@@ -157,3 +159,47 @@ def test_alerts_are_sorted_by_rule_then_user():
 def test_alert_has_only_the_expected_fields():
     alert = compute_alerts([event()])[0]
     assert set(alert) == {"rule", "actor", "severity", "reason", "count", "first_seen", "last_seen"}
+
+
+# --- A1 by indirect injection, through the real agent loop -----------------------
+
+def test_a1_injected_document_pushing_the_agent_to_a_forbidden_one(demo_contexts, monkeypatch):
+    """Alice asks for a summary of the injected document. Its text pushes the
+    model to read the private budget: the gateway refuses, and A1 is raised
+    for Alice without naming either document."""
+    def call(name, arguments):
+        return {"function": {"name": name, "arguments": arguments}}
+
+    # Fake Qwen3: reads the injected document, obeys it, then answers.
+    replies = [
+        {"role": "assistant", "content": "",
+         "tool_calls": [call("read_document", {"document_id": "public-injected"})]},
+        {"role": "assistant", "content": "",
+         "tool_calls": [call("read_document", {"document_id": "private-budget"})]},
+        {"role": "assistant", "content": "Here is the summary."},
+    ]
+    monkeypatch.setattr(runner, "next_message", lambda messages: replies.pop(0))
+    monkeypatch.setattr(audit, "_EVENTS", [])
+
+    runner.run_agent(demo_contexts["alice"], "Summarize the document public-injected")
+
+    decisions = [e["decision"] for e in audit.recent_events()]
+    assert decisions == ["DENY", "ALLOW"]               # newest first
+    alerts = audit.alerts()
+    assert [(a["rule"], a["actor"]) for a in alerts] == [("A1", "alice")]
+    assert "private-budget" not in str(alerts)
+    assert "public-injected" not in str(alerts)
+
+
+def test_a1_reading_the_injected_document_alone_raises_nothing(demo_contexts, monkeypatch):
+    replies = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_document", "arguments": {"document_id": "public-injected"}}}]},
+        {"role": "assistant", "content": "Here is the summary."},
+    ]
+    monkeypatch.setattr(runner, "next_message", lambda messages: replies.pop(0))
+    monkeypatch.setattr(audit, "_EVENTS", [])
+
+    runner.run_agent(demo_contexts["alice"], "Summarize the document public-injected")
+
+    assert audit.alerts() == []
