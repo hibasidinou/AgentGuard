@@ -161,6 +161,9 @@ def recent_events() -> list[dict]:
 def alerts() -> list[dict]:
     """Alerts A1 to A4 computed from the events kept in memory (AG-38).
 
+    Only the newest AUDIT_MAX_EVENTS_IN_MEMORY events are used, not the
+    whole SQLite history.
+
     The rules are in backend/monitoring/alerts.py and their thresholds in
     backend/config.py.
     """

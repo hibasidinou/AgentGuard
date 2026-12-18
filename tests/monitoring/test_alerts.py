@@ -14,12 +14,12 @@ START = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
 
 
 def event(seconds=0, actor="alice", tool="read_document", decision="DENY",
-          code="INSUFFICIENT_PERMISSION", resource="private-budget"):
+          code="INSUFFICIENT_PERMISSION", resource="private-budget", request="req-test"):
     """One audit event, `seconds` after START."""
     when = START + timedelta(seconds=seconds)
     return {
         "timestamp": when.isoformat().replace("+00:00", "Z"),
-        "request_id": "req-test",
+        "request_id": request,
         "action_id": f"act-{seconds}",
         "actor_id": actor,
         "session_role": "intern",
@@ -84,6 +84,15 @@ def test_a2_denials_spread_over_more_than_two_minutes_raise_nothing():
 def test_a2_counts_each_user_separately():
     events = [event(0, actor="alice"), event(1, actor="bob"), event(2, actor="alice")]
     assert "A2" not in [rule for rule, _ in rules(events)]
+
+
+def test_a2_counts_per_user_across_sessions_and_requests():
+    # Same user, two logins (two sessions), three separate HTTP requests:
+    # starting a new session does not reset the count.
+    events = [event(0, request="req-session1-a"), event(20, request="req-session1-b"),
+              event(40, request="req-session2-a")]
+    a2 = [a for a in compute_alerts(events) if a["rule"] == "A2"]
+    assert [(a["actor"], a["count"]) for a in a2] == [("alice", 3)]
 
 
 def test_a2_ignores_allowed_calls():

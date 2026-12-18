@@ -96,6 +96,20 @@ def test_alerts_follow_the_same_visibility_rule(client):
     assert alice_alerts == bob_alerts
 
 
+def test_repeated_denials_alert_is_per_user_not_per_session(client):
+    # Alice logs in twice: two real sessions. Two denials in the first one and
+    # one in the second still raise A2, so a new login does not reset it.
+    first, second = headers_for(client, "alice"), headers_for(client, "alice")
+    assert first != second
+    simulate(client, first, "private-budget")
+    simulate(client, first, "private-budget")
+    simulate(client, second, "private-budget")
+
+    alerts = client.get("/api/events", headers=second).json()["alerts"]
+    a2 = [a for a in alerts if a["rule"] == "A2"]
+    assert [(a["actor"], a["count"]) for a in a2] == [("alice", 3)]
+
+
 def test_intern_does_not_see_alerts_about_others(client, monkeypatch):
     alice = headers_for(client, "alice")
     monkeypatch.setattr(main, "alerts", lambda: [{"actor": "bob", "count": 3}])

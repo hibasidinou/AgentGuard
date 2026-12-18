@@ -1,8 +1,9 @@
 """Alert rules A1 to A4 (AG-38).
 
-The alerts are recomputed from the audit events every time they are asked
-for. The events come from the SQLite log (AG-37), so the alerts are still
-there after the backend restarts.
+The alerts are recomputed every time they are asked for, from the most
+recent audit events kept in memory (AUDIT_MAX_EVENTS_IN_MEMORY, 500 by
+default), not from the whole history. At startup these events are reloaded
+from the SQLite log (AG-37), so the alerts are still there after a restart.
 
 The rules only read fixed fields of each event: ``actor_id``, ``tool_name``,
 ``decision``, ``reason_code`` and ``timestamp``. They never read the text of
@@ -12,7 +13,9 @@ someone else's file does not reveal that the file exists.
 - A1 forbidden access: a read or list call denied for lack of permission.
 - A2 repeated denials: at least ALERT_REPEATED_DENIALS_COUNT denials by the
   same user within ALERT_REPEATED_DENIALS_WINDOW_SECONDS. Only ``DENY``
-  counts: a ``REQUIRE_APPROVAL`` decision is not a refusal.
+  counts: a ``REQUIRE_APPROVAL`` decision is not a refusal. The count is per
+  user, across all of the user's sessions and requests: logging in again
+  does not reset it (the audit log has no session field).
 - A3 sensitive modification: a modification tool denied (no permission, or
   modifications disabled).
 - A4 abnormal call: unknown tool, unknown document ID or invalid arguments.
