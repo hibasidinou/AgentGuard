@@ -65,7 +65,8 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                 # AG-30: strict per-tool validation before any store lookup
                 # or policy decision. Keep the original frozen ToolCall.
                 validation.validate_tool_arguments(call.tool, call.arguments)
-                if call.tool in ("read_document", "request_update") and (
+                stored_read = call.tool == "read_document" and documents.current_store() is not None
+                if not stored_read and call.tool in ("read_document", "request_update") and (
                     # Until AG-73/31, updates on uploads remain uniformly
                     # unknown; never reveal their existence via a reason code.
                     (call.tool == "request_update" and policy.get_document_classification(candidate) is None)
@@ -82,6 +83,10 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                     decision = AuthorizationDecision.model_validate(decision.model_dump())
                     if decision.action_id != call.action_id:
                         raise ValueError("Decision does not match proposal")
+                    if stored_read and decision.reason_code in (
+                        ReasonCode.POLICY_ALLOWED, ReasonCode.INSUFFICIENT_PERMISSION
+                    ):
+                        target = candidate
                     if decision.decision is DecisionStatus.ALLOW:
                         executor = _EXECUTORS.get(call.tool)
                         if executor is None:
