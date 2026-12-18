@@ -211,10 +211,29 @@ file content: content is read only by the agent, through the gateway.
 |---|---|---|
 | Not signed in | `401` | as for the other routes |
 | Unknown field (e.g. `owner_id`), wrong type, invalid classification | `422` | `{"detail": "Invalid request"}` |
-| Empty, too large, not text, bad filename | `422` | `{"detail": "File rejected"}` |
+| Empty, too large, not text (including control characters other than tab and line breaks), bad filename | `422` | `{"detail": "File rejected"}` |
 | Quota reached | `409` | `{"detail": "Upload quota reached"}` |
 | Request body above 256 KB | `413` | `{"detail": "Request too large"}` |
 | Storage error | `503` | `{"detail": "Document storage unavailable"}` |
 
 Uploads are not audit events (decision D9): the log keeps only tool calls.
+
+**Refused uploads (AG-72).** The file rules (name, text, size) come from
+`backend/security/upload_validation.py`; the store keeps the quota check, in
+the same transaction as the insert. Every refused upload is written to its own
+table, `upload_rejections` (`backend/monitoring/upload_rejections.py`), with
+only the UTC time, the server-side user ID and a fixed code:
+
+| Code | Answer |
+|---|---|
+| `INVALID_NAME`, `INVALID_CONTENT`, `FILE_TOO_LARGE` | `422` |
+| `QUOTA_REACHED` | `409` |
+| `FILE_TOO_LARGE` with user ID `NULL` (body above 256 KB, refused before the session is read) | `413` |
+
+Never the file name, content, hash, token, IP address or headers. The user
+only sees the generic message; the code is for the admin view (D5, AG-78).
+Requests refused by the input schema (`Invalid request`) are not logged here.
+A refusal is still refused if the log cannot be written. Known limit, accepted
+for the local demo: refusals before login need no session, so repeated
+oversized requests can fill this table.
 
