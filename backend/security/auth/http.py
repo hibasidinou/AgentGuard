@@ -76,7 +76,20 @@ def require_security_context(token: BearerToken, sessions: AuthStore) -> Securit
     return context
 
 
-AuthenticatedContext = Annotated[SecurityContext, Depends(require_security_context)]
+# Authentication alone is sufficient for identity endpoints. Application
+# actions remain restricted to document users; AG-78 can explicitly opt the
+# audit route into identity-only authentication and enforce its own policy.
+AuthenticatedIdentityContext = Annotated[SecurityContext, Depends(require_security_context)]
+
+
+def require_document_user(context: AuthenticatedIdentityContext) -> SecurityContext:
+    if context.role not in ("intern", "manager"):
+        raise HTTPException(status_code=403, detail="Access denied",
+                            headers={"Cache-Control": "no-store"})
+    return context
+
+
+AuthenticatedContext = Annotated[SecurityContext, Depends(require_document_user)]
 
 
 async def sanitized_validation_error(
@@ -85,3 +98,4 @@ async def sanitized_validation_error(
     """Do not echo input, body, or attacker-controlled field names in 422 errors."""
     return JSONResponse(status_code=422, content={"detail": "Invalid request"},
                         headers={"Cache-Control": "no-store"})
+

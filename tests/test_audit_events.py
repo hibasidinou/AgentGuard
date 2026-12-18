@@ -183,7 +183,7 @@ VALID = {"reason_code": ReasonCode.INSUFFICIENT_PERMISSION, "action_id": "act-1"
 
 
 @pytest.mark.parametrize("change", [
-    {"session_role": "admin"},
+    {"session_role": "root"},
     {"session_role": None},
     {"action_id": "has spaces and <html>"},
     {"action_id": ""},
@@ -217,4 +217,5 @@ def test_missing_new_field_is_an_error(monkeypatch):
         audit.record("alice", "read_document", "-", False, "Denied",
                      reason_code=ReasonCode.UNKNOWN_RESOURCE)
     assert audit.recent_events() == []
+
 

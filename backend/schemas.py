@@ -40,7 +40,7 @@ TOOL_NAMES: tuple[str, ...] = ("list_documents", "read_document", "request_updat
 UNKNOWN_TOOL = "unknown"
 
 # Same roles as backend/security/auth/users.py.
-SessionRole = Literal["intern", "manager"]
+SessionRole = Literal["intern", "manager", "admin"]
 
 # Short identifiers: action_id, request_id, resource_id, signal_type.
 _SAFE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
@@ -238,3 +238,4 @@ class AuditEvent(_Contract):
 def safe_tool_name(tool: object) -> str:
     """Tool name as it may appear in the log: a known name, or 'unknown'."""
     return tool if isinstance(tool, str) and tool in TOOL_NAMES else UNKNOWN_TOOL
+

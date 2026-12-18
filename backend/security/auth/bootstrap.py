@@ -1,4 +1,5 @@
 """Explicit local provisioning: python -m backend.security.auth.bootstrap."""
+import argparse
 from getpass import GetPassWarning, getpass
 import sys
 import warnings
@@ -9,13 +10,19 @@ from argon2.exceptions import HashingError
 from .users import UserConfigurationError, UserStore
 
 
-def main() -> int:
+def main(argv: list[str] | tuple[str, ...] = ()) -> int:
+    parser = argparse.ArgumentParser(description="Provision local AgentGuard accounts")
+    parser.add_argument("--admin", action="store_true", help="Provision the separate admin account only")
+    args = parser.parse_args(argv)
     store = UserStore()
     try:
         store.initialize()
-        missing = store.missing_demo_users()
+        if args.admin:
+            missing = ("admin",) if store.get_by_username("admin") is None else ()
+        else:
+            missing = store.missing_demo_users()
         if not missing:
-            print("Demo accounts already initialized; no changes.")
+            print("Admin already initialized; no changes." if args.admin else "Demo accounts already initialized; no changes.")
             return 0
         passwords = {}
         with warnings.catch_warnings():
@@ -27,7 +34,10 @@ def main() -> int:
                     print("Password confirmation mismatch; no accounts changed.", file=sys.stderr)
                     return 1
                 passwords[username] = password
-        created = store.seed_demo_users(passwords)
+        if args.admin:
+            created = ("admin",) if store.seed_admin(passwords["admin"]) else ()
+        else:
+            created = store.seed_demo_users(passwords)
         print("Created: " + (", ".join(created) or "none"))
         return 0
     except (UserConfigurationError, ValueError, GetPassWarning, EOFError, KeyboardInterrupt, OSError, sqlite3.Error, HashingError):
@@ -36,4 +46,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
+
