@@ -237,3 +237,22 @@ A refusal is still refused if the log cannot be written. Known limit, accepted
 for the local demo: refusals before login need no session, so repeated
 oversized requests can fill this table.
 
+## 9. Who sees what in `GET /api/events` (AG-78)
+
+The role is read from the server-side session, never from the request.
+
+| Role | `scope` | `events` | `alerts` | `upload_rejections` |
+|---|---|---|---|---|
+| `admin` | `all` | every event, real reason and resource ID | every alert | newest 100 refused uploads (time, user ID, code) |
+| `intern`, `manager` | `own` | only their own events | computed from their own (masked) events | not present |
+
+**Masking (decision D5).** In an `own` view, a denial on an uploaded file
+(`doc-...`) that is not the user's own is shown exactly like an unknown ID:
+`reason_code` `UNKNOWN_RESOURCE`, `resource_id` null, `target` `-`, reason
+`Unknown document`. Alerts are computed after this masking, so such a denial
+gives A4 (unknown), never A1 (forbidden). Demo documents and the user's own
+files are shown unchanged. The admin always sees the real event.
+
+The admin may read `/api/events` but is still refused (`403`) on the document
+and agent routes (AG-77).
+

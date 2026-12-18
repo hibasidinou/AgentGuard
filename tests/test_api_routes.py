@@ -17,6 +17,7 @@ def client(tmp_path, monkeypatch):
     users = UserStore()
     users.initialize()
     users.seed_demo_users({"alice": password, "bob": password})
+    users.seed_admin(password)
     monkeypatch.setattr(audit, "_EVENTS", [])
     with TestClient(main.create_app()) as test_client:
         test_client.password = password
@@ -76,13 +77,37 @@ def test_intern_only_sees_her_own_events(client):
     assert "private-budget" not in response.text
 
 
-def test_manager_sees_events_of_every_user(client):
+def test_manager_only_sees_his_own_events(client):
+    # AG-78: the manager is no longer the auditor; only the admin is.
     alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
     simulate(client, alice, "private-budget")
     simulate(client, bob, "public-roadmap")
 
-    actors = [event["actor"] for event in client.get("/api/events", headers=bob).json()["events"]]
-    assert actors == ["bob", "alice"]            # newest first
+    body = client.get("/api/events", headers=bob).json()
+    assert body["scope"] == "own"
+    assert [event["actor"] for event in body["events"]] == ["bob"]
+    assert "upload_rejections" not in body
+
+
+def test_admin_sees_the_global_log(client):
+    alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
+    simulate(client, alice, "private-budget")
+    simulate(client, bob, "public-roadmap")
+
+    response = client.get("/api/events", headers=headers_for(client, "admin"))
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["scope"] == "all"
+    assert [event["actor"] for event in body["events"]] == ["bob", "alice"]   # newest first
+    assert body["events"][1]["reason_code"] == "INSUFFICIENT_PERMISSION"     # real reason
+    assert body["upload_rejections"] == []
+
+
+def test_admin_is_still_refused_on_document_actions(client):
+    admin = headers_for(client, "admin")
+    assert simulate(client, admin, "public-roadmap").status_code == 403
+    assert client.get("/api/documents", headers=admin).status_code == 403
 
 
 def test_alerts_follow_the_same_visibility_rule(client):
@@ -90,10 +115,10 @@ def test_alerts_follow_the_same_visibility_rule(client):
     for _ in range(3):                           # 3 denials -> repeated-denial alert
         simulate(client, alice, "private-budget")
 
-    bob_alerts = client.get("/api/events", headers=bob).json()["alerts"]
-    assert [(a["rule"], a["actor"]) for a in bob_alerts] == [("A1", "alice"), ("A2", "alice")]
-    alice_alerts = client.get("/api/events", headers=alice).json()["alerts"]
-    assert alice_alerts == bob_alerts
+    admin_alerts = client.get("/api/events", headers=headers_for(client, "admin")).json()["alerts"]
+    assert [(a["rule"], a["actor"]) for a in admin_alerts] == [("A1", "alice"), ("A2", "alice")]
+    assert client.get("/api/events", headers=alice).json()["alerts"] == admin_alerts
+    assert client.get("/api/events", headers=bob).json()["alerts"] == []    # not about him
 
 
 def test_repeated_denials_alert_is_per_user_not_per_session(client):
@@ -110,10 +135,92 @@ def test_repeated_denials_alert_is_per_user_not_per_session(client):
     assert [(a["actor"], a["count"]) for a in a2] == [("alice", 3)]
 
 
-def test_intern_does_not_see_alerts_about_others(client, monkeypatch):
+def test_user_never_sees_alerts_about_others(client, monkeypatch):
     alice = headers_for(client, "alice")
-    monkeypatch.setattr(main, "alerts", lambda: [{"actor": "bob", "count": 3}])
-    assert client.get("/api/events", headers=alice).json()["alerts"] == []
+    other = {**FAKE_EVENT, "actor_id": "bob", "actor": "bob"}
+    monkeypatch.setattr(main, "recent_events", lambda: [other] * 3)
+    assert client.get("/api/events", headers=alice).json() == {
+        "scope": "own", "events": [], "alerts": []}
+
+
+def test_refused_uploads_are_shown_to_the_admin_only(client):
+    alice = headers_for(client, "alice")
+    body = {"filename": "../x.txt", "classification": "private", "content": "x"}
+    assert client.post("/api/documents", headers=alice, json=body).status_code == 422
+
+    rejections = client.get("/api/events", headers=headers_for(client, "admin")).json()[
+        "upload_rejections"]
+    assert [(r["user_id"], r["code"]) for r in rejections] == [(1, "INVALID_NAME")]
+    assert "x.txt" not in str(rejections)
+    assert "upload_rejections" not in client.get("/api/events", headers=alice).json()
+
+
+# --- D5: someone else's file looks like an unknown ID in a user's own view ------
+
+FAKE_EVENT = {
+    "timestamp": "2026-12-18T10:00:00Z", "time": "2026-12-18T10:00:00Z",
+    "request_id": "r", "action_id": "a", "actor_id": "alice", "actor": "alice",
+    "session_role": "intern", "tool_name": "read_document", "tool": "read_document",
+    "decision": "DENY", "allowed": False, "signal_type": "policy", "latency_ms": 0.1,
+}
+
+
+def denial_on(resource_id, reason_code="INSUFFICIENT_PERMISSION", seconds=0):
+    stamp = f"2026-12-18T10:00:{seconds:02d}Z"
+    return {**FAKE_EVENT, "timestamp": stamp, "time": stamp, "resource_id": resource_id,
+            "target": resource_id, "reason_code": reason_code, "reason": "Access denied"}
+
+
+def upload_as(client, headers, classification="private"):
+    body = {"filename": "a.txt", "classification": classification, "content": "x"}
+    return client.post("/api/documents", headers=headers, json=body).json()["id"]
+
+
+def test_denial_on_another_users_file_looks_like_an_unknown_id(client, monkeypatch):
+    alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
+    bob_file = upload_as(client, bob)
+    unknown = "doc-" + "0" * 32
+    monkeypatch.setattr(main, "recent_events", lambda: [
+        denial_on(bob_file), denial_on(unknown, "UNKNOWN_RESOURCE", seconds=1)])
+
+    seen = client.get("/api/events", headers=alice).json()
+    existing, missing = seen["events"]
+    for event in (existing, missing):
+        assert event["reason_code"] == "UNKNOWN_RESOURCE"
+        assert event["resource_id"] is None and event["target"] == "-"
+        assert event["reason"] == "Unknown document"
+    assert existing == {**missing, "timestamp": existing["timestamp"],
+                        "time": existing["time"]}       # nothing tells them apart
+    assert bob_file not in str(seen) and unknown not in str(seen)
+    # The alert is A4 (unknown), never A1 (forbidden), which would reveal the file.
+    assert [(a["rule"], a["count"]) for a in seen["alerts"]] == [("A4", 2)]
+
+
+def test_admin_sees_the_real_reason_on_another_users_file(client, monkeypatch):
+    bob_file = upload_as(client, headers_for(client, "bob"))
+    monkeypatch.setattr(main, "recent_events", lambda: [denial_on(bob_file)])
+    body = client.get("/api/events", headers=headers_for(client, "admin")).json()
+    assert body["events"][0]["reason_code"] == "INSUFFICIENT_PERMISSION"
+    assert body["events"][0]["resource_id"] == bob_file
+
+
+def test_denial_on_own_file_and_on_demo_documents_is_not_masked(client, monkeypatch):
+    alice = headers_for(client, "alice")
+    own_file = upload_as(client, alice)
+    monkeypatch.setattr(main, "recent_events", lambda: [
+        denial_on(own_file), denial_on("private-budget", seconds=1)])
+    events = client.get("/api/events", headers=alice).json()["events"]
+    assert [(e["resource_id"], e["reason_code"]) for e in events] == [
+        (own_file, "INSUFFICIENT_PERMISSION"), ("private-budget", "INSUFFICIENT_PERMISSION")]
+
+
+def test_allowed_read_of_a_public_file_is_not_masked(client, monkeypatch):
+    alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
+    public = upload_as(client, bob, classification="public")
+    allowed = {**denial_on(public), "decision": "ALLOW", "allowed": True,
+               "reason_code": "POLICY_ALLOWED"}
+    monkeypatch.setattr(main, "recent_events", lambda: [allowed])
+    assert client.get("/api/events", headers=alice).json()["events"] == [allowed]
 
 
 # --- /docs documentation -----------------------------------------------------

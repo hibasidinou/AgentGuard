@@ -20,26 +20,31 @@ from backend.agent.runner import run_agent
 from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
+from backend.monitoring.alerts import compute_alerts
 from backend.monitoring.audit import (
     alerts, close_storage, open_storage, recent_events, request_scope,
 )
 from backend.monitoring.upload_rejections import UploadRejectionLog
 from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
-    AuthenticatedContext, initialize_auth, sanitized_validation_error,
+    AuthenticatedContext, AuthenticatedIdentityContext, initialize_auth,
+    sanitized_validation_error,
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
 from backend.security.policy import get_document_classification, visible_document_classification
 from backend.simulation import list_presets, run_preset
 from backend.storage.document_store import (
-    DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
+    UPLOAD_ID_PREFIX, DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
 )
 from backend.tools import documents as tools_documents
 from backend.tools.documents import load_documents
 
-# Roles allowed to see the events of every user. Others only see their own.
-EVENTS_ALL_USERS_ROLES = frozenset({"manager"})
+# Roles allowed to see the global audit log (AG-78). Every other role,
+# manager included, only sees its own events and alerts.
+EVENTS_ALL_USERS_ROLES = frozenset({"admin"})
+# How many refused uploads the admin view shows (newest first).
+UPLOAD_REJECTIONS_IN_VIEW = 100
 
 
 class SimulateRequest(BaseModel):
@@ -259,8 +264,10 @@ def create_app() -> FastAPI:
         summary="Security events and alerts",
         description=(
             "Signed-in users only. Returns the most recent decisions (newest first) and "
-            "the active alerts. A manager sees the events of every user; any other "
-            "role only sees its own events and alerts."
+            "the active alerts. Only the admin sees the global log, every user's alerts "
+            "and the refused uploads (scope \"all\"). Any other role, manager included, "
+            "only sees its own events and alerts (scope \"own\"); a denial on another "
+            "user's file is shown there as an unknown document."
         ),
     )
     application.add_api_route(
@@ -341,12 +348,48 @@ def visible_to(context: SecurityContext, actor: object) -> bool:
     return context.role in EVENTS_ALL_USERS_ROLES or actor == context.actor_id
 
 
-def events(context: AuthenticatedContext, response: Response):
+def _owned_by(app, document_id: str, context: SecurityContext) -> bool:
+    store = getattr(app.state, "documents", None)
+    try:
+        info = None if store is None else store.get_info(document_id)
+    except sqlite3.Error:
+        info = None
+    return info is not None and info.owner_id == context.user_id
+
+
+def masked_for_user(event: dict, context: SecurityContext, app) -> dict:
+    """The event as a non-admin user may see it (decision D5).
+
+    A denial on an uploaded file that is not the user's own looks exactly like
+    an unknown ID: reason UNKNOWN_RESOURCE, no resource ID. Otherwise the user
+    could learn from their own log that the file exists. Demo documents are
+    public knowledge and are shown unchanged. The admin sees the real event.
+    """
+    resource = event.get("resource_id")
+    if (event.get("decision") != "DENY" or not isinstance(resource, str)
+            or not resource.startswith(UPLOAD_ID_PREFIX)
+            or _owned_by(app, resource, context)):
+        return event
+    return {**event, "resource_id": None, "target": "-",
+            "reason_code": "UNKNOWN_RESOURCE", "reason": "Unknown document"}
+
+
+def events(context: AuthenticatedIdentityContext, request: Request, response: Response):
+    """Global log for the admin; every other user only gets their own, masked (AG-78)."""
     response.headers["Cache-Control"] = "no-store"
-    return {
-        "events": [e for e in recent_events() if visible_to(context, e.get("actor"))],
-        "alerts": [a for a in alerts() if visible_to(context, a.get("actor"))],
-    }
+    if context.role in EVENTS_ALL_USERS_ROLES:
+        log = getattr(request.app.state, "upload_rejections", None)
+        try:
+            rejections = [] if log is None else log.latest(UPLOAD_REJECTIONS_IN_VIEW)
+        except (sqlite3.Error, OSError):
+            rejections = []
+        return {"scope": "all", "events": recent_events(), "alerts": alerts(),
+                "upload_rejections": rejections}
+    own = [masked_for_user(e, context, request.app)
+           for e in recent_events() if visible_to(context, e.get("actor"))]
+    # Alerts come from the masked events, so a denial on someone else's file
+    # gives the same alert as an unknown ID (A4, not A1).
+    return {"scope": "own", "events": own, "alerts": compute_alerts(own)}
 
 
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):
