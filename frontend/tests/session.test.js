@@ -85,7 +85,7 @@ test('malformed login response is rejected without /me', async t => {
   await f.login(); assert.equal(f.snapshot().status, 'anonymous'); assert.equal(f.calls.length, 1);
 });
 
-for (const [name, reply] of [['401', () => json({}, 401)], ['malformed identity', () => json({ username: 'alice', role: 'admin' })], ['network error', () => Promise.reject(new Error('offline'))]]) {
+for (const [name, reply] of [['401', () => json({}, 401)], ['malformed identity', () => json({ username: 'alice', role: 'root' })], ['network error', () => Promise.reject(new Error('offline'))]]) {
   test(`failed /me (${name}) never adopts token; best-effort revoke`, async t => {
     const f = setup(t, { '/api/auth/me': reply }); await f.login();
     assert.equal(f.snapshot().status, 'anonymous'); assert.equal(f.snapshot().user, null);
@@ -225,4 +225,23 @@ test('auth timeout cancels stalled logout and reports unconfirmed revocation', a
 test('events 401 clears session (future protected endpoint compatibility)', async t => {
   const f = setup(t, { '/api/events': () => json({}, 401) }); await f.login();
   assert.equal(f.snapshot().status, 'anonymous'); assert.deepEqual(f.snapshot().events, []);
+});
+
+test('admin can sign in and receives the refused uploads of the global view', async t => {
+  const rejections = [{ timestamp: '2026-12-18T10:00:00Z', user_id: null, code: 'FILE_TOO_LARGE' }];
+  const f = setup(t, {
+    '/api/auth/me': () => json({ username: 'admin', role: 'admin' }),
+    '/api/events': () => json({ scope: 'all', events: [{ actor: 'alice' }], alerts: [], upload_rejections: rejections }),
+  });
+  await f.login('admin');
+  assert.deepEqual(f.snapshot().user, { username: 'admin', role: 'admin' });
+  assert.deepEqual(f.snapshot().uploadRejections, rejections);
+  await f.controller.logout();
+  assert.deepEqual(f.snapshot().uploadRejections, []);
+});
+
+test('own view without refused uploads keeps an empty list', async t => {
+  const f = setup(t, { '/api/events': () => json({ scope: 'own', events: [], alerts: [] }) });
+  await f.login();
+  assert.deepEqual(f.snapshot().uploadRejections, []);
 });

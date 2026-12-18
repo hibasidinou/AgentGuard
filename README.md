@@ -62,7 +62,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard retains simulation, chat and monitoring. Monitoring requires a session: a manager sees every user's events, other roles only their own.
+Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard retains simulation, chat and monitoring. Monitoring requires a session: every user, manager included, sees only their own events and alerts. Only the `admin` account sees the global audit screen (every event, every alert and the refused uploads); it does not use the agent or the documents.
 
 ## Tests
 ```sh
