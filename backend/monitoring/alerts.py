@@ -21,7 +21,8 @@ someone else's file does not reveal that the file exists.
 - A4 abnormal call: unknown tool, unknown document ID or invalid arguments.
 
 Each alert groups the matching events of one user for one rule, with how
-many there are and when the first and last happened.
+many there are and when the first and last happened. ``severity`` is the
+rule's own level; ``level`` is the priority once repeats are counted (AG-39).
 
 Not done here yet (they wait for the human approval of AG-31): A3 for a
 modification made without approval, and A5 (approval fatigue).
@@ -32,6 +33,7 @@ from backend.config import (
     ALERT_REPEATED_DENIALS_COUNT,
     ALERT_REPEATED_DENIALS_WINDOW_SECONDS,
 )
+from backend.monitoring.severity import RULE_LEVELS, priority_level
 from backend.schemas import DecisionStatus, ReasonCode
 
 # Tools that change data. Names that the gateway does not know yet are
@@ -52,13 +54,16 @@ _ABNORMAL_CODES = frozenset({
     ReasonCode.INVALID_ARGUMENTS.value,
 })
 
-# Short text shown on the dashboard, and the default severity of each rule
-# (the severity levels themselves are refined in AG-39).
+# Short text shown on the dashboard, and the severity of each rule: the
+# level its alerts start at (AG-39, backend/monitoring/severity.py).
 RULES = {
-    "A1": ("Forbidden access attempt", "high"),
-    "A2": ("Repeated denied actions", "medium"),
-    "A3": ("Sensitive modification attempt", "high"),
-    "A4": ("Abnormal tool call", "medium"),
+    rule: (reason, RULE_LEVELS[rule][0])
+    for rule, reason in (
+        ("A1", "Forbidden access attempt"),
+        ("A2", "Repeated denied actions"),
+        ("A3", "Sensitive modification attempt"),
+        ("A4", "Abnormal tool call"),
+    )
 }
 
 
@@ -100,6 +105,8 @@ def _alert(rule: str, actor: str, times: list[datetime]) -> dict:
         "rule": rule,
         "actor": actor,
         "severity": severity,
+        # Priority after counting repeats (AG-39); it can be above the severity.
+        "level": priority_level(rule, len(times)),
         "reason": reason,
         "count": len(times),
         "first_seen": min(times).isoformat().replace("+00:00", "Z"),

@@ -167,7 +167,8 @@ def test_alerts_are_sorted_by_rule_then_user():
 
 def test_alert_has_only_the_expected_fields():
     alert = compute_alerts([event()])[0]
-    assert set(alert) == {"rule", "actor", "severity", "reason", "count", "first_seen", "last_seen"}
+    assert set(alert) == {"rule", "actor", "severity", "level", "reason", "count",
+                          "first_seen", "last_seen"}
 
 
 # --- A1 by indirect injection, through the real agent loop -----------------------
