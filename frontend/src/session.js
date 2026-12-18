@@ -1,31 +1,16 @@
 /** In-memory browser session. Only the server authenticates and authorizes. */
-const API = 'http://localhost:8000';
-const AUTH_TIMEOUT = 10000;
-const expiredMessage = 'Session expired or invalid. Sign in again.';
-const networkMessage = 'Backend unavailable. Check the local FastAPI service.';
+import {
+  AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, errorMessage, expiredMessage,
+  networkMessage, uploadErrorMessage, validIdentity, validLogin,
+} from './api.js';
+
+// Most recent messages kept on screen; older ones drop off (memory only).
+export const MAX_CONVERSATION = 50;
 
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
-    result: null, events: [], alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '' };
-}
-
-function errorMessage(status) {
-  if (status === 403) return 'Access forbidden.';
-  if (status === 422) return 'Invalid request.';
-  if (status === 502 || status === 503) return 'Service unavailable. Check FastAPI or local Ollama.';
-  return 'Request failed.';
-}
-
-function validLogin(data) {
-  return data && typeof data.access_token === 'string' && data.access_token.length <= 4096 &&
-    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data.access_token) &&
-    data.token_type === 'bearer' && Number.isInteger(data.expires_in) &&
-    data.expires_in > 0 && data.expires_in <= 86400;
-}
-
-function validIdentity(data) {
-  return data && typeof data.username === 'string' && data.username.length > 0 &&
-    ['intern', 'manager', 'admin'].includes(data.role);
+    result: null, resultSource: null, events: [], alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
+    conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '' };
 }
 
 export function createSessionController({ fetcher = (...args) => fetch(...args),
@@ -68,19 +53,10 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
 
   // No ambient cookies, no redirects, no persisted HTTP cache. Only fixed API paths.
   async function request(path, { method = 'GET', token, body, controller, authTimeout = false } = {}) {
-    const headers = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
     pending.add(controller);
     const timer = authTimeout ? schedule(() => controller.abort(), AUTH_TIMEOUT) : null;
     try {
-      const response = await fetcher(API + path, { method, headers, credentials: 'omit',
-        cache: 'no-store', redirect: 'error', signal: controller.signal,
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-      // Never echo raw HTTP error bodies (they may contain sensitive input).
-      const data = response.ok && response.status !== 204 ? await response.json() : null;
-      if (controller.signal.aborted) throw new Error('Request aborted');
-      return { status: response.status, ok: response.ok, data };
+      return await callApi(fetcher, path, { method, token, body, signal: controller.signal });
     } finally {
       pending.delete(controller);
       if (timer !== null) cancel(timer);
@@ -114,6 +90,8 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
         user: { username: identity.data.username, role: identity.data.role } });
       armExpiry(version);
       void loadEvents();
+      // The admin only audits: no documents for that account (AG-77).
+      if (identity.data.role !== 'admin') void loadDocuments();
     } catch {
       if (version !== generation) return;
       // A login may have succeeded while /me failed. Best effort revoke the
@@ -174,19 +152,24 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     }
   }
 
-  async function send(path, body) {
+  async function send(path, body, onAnswer) {
     if (!checkExpiry() || snapshot.busy) return;
     const version = generation;
     const token = session.token;
     const controller = new AbortController();
-    update({ busy: true, result: null });
+    update({ busy: true, result: null, resultSource: path });
     try {
       const response = await request(path, { method: 'POST', token, body, controller });
       if (!current(version)) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
-      update({ result: response.ok ? response.data : { error: errorMessage(response.status) } });
+      const result = response.ok ? response.data : { error: errorMessage(response.status) };
+      update({ result });
+      onAnswer?.(result);
     } catch {
-      if (current(version)) update({ result: { error: networkMessage } });
+      if (current(version)) {
+        update({ result: { error: networkMessage } });
+        onAnswer?.({ error: networkMessage });
+      }
     } finally {
       if (current(version)) {
         update({ busy: false });
@@ -195,12 +178,72 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     }
   }
 
+  function addMessage(message) {
+    update({ conversation: [...snapshot.conversation, message].slice(-MAX_CONVERSATION) });
+  }
+
+  /** Free chat (AG-41): the user's own words, kept with the answers on screen. */
+  async function chat(prompt) {
+    if (typeof prompt !== 'string' || !prompt.trim() || !checkExpiry() || snapshot.busy) return;
+    addMessage({ role: 'user', text: prompt });
+    await send('/api/chat', { prompt }, result => addMessage({ role: 'agent', result }));
+  }
+
+  function clearConversation() { update({ conversation: [] }); }
+
+  async function loadDocuments() {
+    if (!checkExpiry()) return;
+    const version = generation;
+    const token = session.token;
+    const controller = new AbortController();
+    try {
+      const response = await request('/api/documents', { token, controller });
+      if (!current(version)) return;
+      if (response.status === 401) { reset('anonymous', expiredMessage); return; }
+      if (!response.ok || !Array.isArray(response.data?.documents)) {
+        update({ documents: [], documentsError: errorMessage(response.status) });
+        return;
+      }
+      update({ documents: response.data.documents, documentsError: '' });
+    } catch {
+      if (current(version)) update({ documents: [], documentsError: networkMessage });
+    }
+  }
+
+  /** Upload one text file already read by the browser. The owner comes from the session. */
+  async function upload(filename, classification, content) {
+    if (!checkExpiry() || snapshot.uploadBusy) return;
+    if (!UPLOAD_CLASSIFICATIONS.includes(classification)) {
+      update({ uploadNotice: 'Choose a classification.' });
+      return;
+    }
+    if (typeof content !== 'string' || new TextEncoder().encode(content).length > MAX_UPLOAD_BYTES) {
+      update({ uploadNotice: 'File too large (64 KB of text at most).' });
+      return;
+    }
+    const version = generation;
+    const token = session.token;
+    const controller = new AbortController();
+    update({ uploadBusy: true, uploadNotice: '' });
+    try {
+      const response = await request('/api/documents', { method: 'POST', token, controller,
+        body: { filename, classification, content } });
+      if (!current(version)) return;
+      if (response.status === 401) { reset('anonymous', expiredMessage); return; }
+      update({ uploadNotice: response.ok ? `Uploaded: ${response.data.filename}` : uploadErrorMessage(response.status) });
+      if (response.ok) void loadDocuments();
+    } catch {
+      if (current(version)) update({ uploadNotice: networkMessage });
+    } finally {
+      if (current(version)) update({ uploadBusy: false });
+    }
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    login, logout, loadEvents, checkExpiry,
+    login, logout, loadEvents, loadDocuments, upload, chat, clearConversation, checkExpiry,
     simulate: documentId => send('/api/simulate', { tool: 'read_document', arguments: { document_id: documentId } }),
-    chat: prompt => send('/api/chat', { prompt }),
     dispose: () => reset(),
   };
 }

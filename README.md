@@ -62,7 +62,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard retains simulation, chat and monitoring. Monitoring requires a session: every user, manager included, sees only their own events and alerts. Only the `admin` account sees the global audit screen (every event, every alert and the refused uploads); it does not use the agent or the documents.
+Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. The dashboard has a free chat with the agent (your own questions, with the conversation kept on screen until logout and each tool decision listed under the answer), a text-file upload with the list of your documents, the simulation without AI, and your recent decisions. Answers are shown as text, not raw JSON. Before AG-73, the agent cannot read uploaded files yet: it answers that the document is unknown. Monitoring requires a session: every user, manager included, sees only their own events and alerts. Only the `admin` account sees the global audit screen (every event, every alert and the refused uploads); it does not use the agent or the documents.
 
 ## Tests
 ```sh
