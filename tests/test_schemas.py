@@ -183,7 +183,7 @@ def test_event_timestamp_is_converted_to_utc():
     {"latency_ms": float("nan")},
     {"latency_ms": float("inf")},
     {"tool_name": "delete_everything"},                  # must be logged as "unknown"
-    {"session_role": "admin"},
+    {"session_role": "root"},
     {"resource_id": "../secrets.txt"},
     {"resource_id": "x" * 65},
 ])
@@ -218,3 +218,8 @@ def test_tool_names_match_the_simulation_endpoint():
     from backend.main import SimulateRequest
 
     assert set(get_args(SimulateRequest.model_fields["tool"].annotation)) == set(TOOL_NAMES)
+
+
+
+def test_event_accepts_admin_session_role():
+    assert _event(actor_id="admin", session_role="admin").session_role == "admin"

@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from .http import AuthenticatedContext, AuthStore, BearerToken, auth_unavailable, unauthorized
+from .http import AuthenticatedIdentityContext, AuthStore, BearerToken, auth_unavailable, unauthorized
 from .passwords import MAX_PASSWORD_BYTES
 from .users import Role
 
@@ -42,13 +42,13 @@ def login(body: LoginRequest, response: Response, sessions: AuthStore) -> LoginR
 
 
 @router.get("/me", response_model=IdentityResponse)
-def me(response: Response, context: AuthenticatedContext) -> IdentityResponse:
+def me(response: Response, context: AuthenticatedIdentityContext) -> IdentityResponse:
     response.headers["Cache-Control"] = "no-store"
     return IdentityResponse(username=context.username, role=context.role)
 
 
 @router.post("/logout", status_code=204, response_class=Response)
-def logout(token: BearerToken, sessions: AuthStore, context: AuthenticatedContext) -> Response:
+def logout(token: BearerToken, sessions: AuthStore, context: AuthenticatedIdentityContext) -> Response:
     # The context dependency validates the active session before revocation.
     # The service atomically revokes only the session corresponding to this token.
     try:
@@ -58,3 +58,4 @@ def logout(token: BearerToken, sessions: AuthStore, context: AuthenticatedContex
     if not revoked:
         raise unauthorized()
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
+

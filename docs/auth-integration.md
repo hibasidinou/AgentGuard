@@ -99,3 +99,11 @@ Assets: fictional restricted documents, identity/role integrity, bearer and key 
 | Dependency/supply chain | No new dependency; existing pins for Argon2/PyJWT | No complete SCA or secret-history scanner; frontend no lockfile or build CI |
 
 No change to `/api/events` or its access rules is made here. Agree its intended audience and filtering with Malak before implementation. Do not use real data or expose the lab. Improvements outside AG-66 require team approval and should preserve the scientific evaluation baseline.
+
+### AG-77: administrator identity
+
+See [administrator provisioning and access boundary](security-admin-role.md).
+The API recognizes the separate `admin` role for login, me and logout. Until
+AG-78, it receives 403 on all existing protected application endpoints, including
+events; the browser UI and global audit access are intentionally deferred.
+Alice and Bob retain their existing permissions in AG-77.
