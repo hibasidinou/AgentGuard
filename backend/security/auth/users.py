@@ -10,21 +10,11 @@ import sqlite3
 from typing import Literal
 
 from .passwords import hash_password, valid_password_input, verify_password
+from .role_schema import RoleSchemaError, ensure_admin_user_schema
 
-Role = Literal["intern", "manager"]
+Role = Literal["intern", "manager", "admin"]
 _DEMO_ROLES: tuple[tuple[str, Role], ...] = (("alice", "intern"), ("bob", "manager"))
 _DEFAULT_DB = Path(__file__).resolve().parents[3] / "data" / "agentguard.db"
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL UNIQUE COLLATE NOCASE
-        CHECK (username = lower(username) COLLATE BINARY),
-    password_hash TEXT NOT NULL CHECK (password_hash GLOB '$argon2id$*'),
-    role TEXT NOT NULL CHECK (role IN ('intern', 'manager')),
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-    created_at TEXT NOT NULL
-)
-"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +70,11 @@ class UserStore:
             pass
         else:
             os.close(fd)
-        with closing(self._connect()) as conn, conn:
-            conn.execute(_SCHEMA)
+        with closing(self._connect()) as conn:
+            try:
+                ensure_admin_user_schema(conn)
+            except RoleSchemaError as exc:
+                raise UserConfigurationError(str(exc)) from None
 
     def get_by_username(self, username: str) -> User | None:
         normalized = _normalize(username)
@@ -149,3 +142,18 @@ class UserStore:
                 conn.execute("INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
                              (name, hashes[name], roles[name], datetime.now(timezone.utc).isoformat()))
         return remaining
+
+    def seed_admin(self, password: str) -> bool:
+        """Provision the single reserved admin account; never reset existing credentials."""
+        if self.get_by_username("admin") is not None:
+            return False
+        password_hash = hash_password(password)
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM users WHERE username='admin'").fetchone():
+                return False
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+                ("admin", password_hash, "admin", datetime.now(timezone.utc).isoformat()),
+            )
+        return True

@@ -80,9 +80,9 @@ def test_every_preset_call_has_one_complete_event(client, username, role):
     ("list_documents", {}, "ALLOW", "POLICY_ALLOWED", None),
     ("read_document", {"document_id": "private-budget"}, "DENY", "INSUFFICIENT_PERMISSION", "private-budget"),
     ("read_document", {"document_id": "missing"}, "DENY", "UNKNOWN_RESOURCE", None),
-    ("request_update", {"document_id": "public-roadmap"}, "DENY", "UPDATE_DISABLED", "public-roadmap"),
+    ("request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, "DENY", "UPDATE_DISABLED", "public-roadmap"),
     ("delete_everything", {}, "DENY", "UNKNOWN_TOOL", None),
-    ("read_document", {"document_id": 42}, "DENY", "UNKNOWN_RESOURCE", None),
+    ("read_document", {"document_id": 42}, "DENY", "INVALID_ARGUMENTS", None),
     ("read_document", {"document_id": "public-roadmap", "role": "manager"},
      "DENY", "INVALID_ARGUMENTS", "public-roadmap"),
 ])
@@ -183,7 +183,7 @@ VALID = {"reason_code": ReasonCode.INSUFFICIENT_PERMISSION, "action_id": "act-1"
 
 
 @pytest.mark.parametrize("change", [
-    {"session_role": "admin"},
+    {"session_role": "root"},
     {"session_role": None},
     {"action_id": "has spaces and <html>"},
     {"action_id": ""},
@@ -217,4 +217,5 @@ def test_missing_new_field_is_an_error(monkeypatch):
         audit.record("alice", "read_document", "-", False, "Denied",
                      reason_code=ReasonCode.UNKNOWN_RESOURCE)
     assert audit.recent_events() == []
+
 

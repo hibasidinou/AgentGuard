@@ -332,7 +332,7 @@ def test_untrusted_resource_text_not_copied_to_audit(lab):
     response = client.post("/api/simulate", headers=bearer(token), json={"tool": "read_document", "arguments": {"document_id": token}})
     assert response.status_code == 200 and not response.json()["ok"]
     assert audit.recent_events()[0]["target"] == "-"
-    assert audit.recent_events()[0]["reason_code"] == ReasonCode.UNKNOWN_RESOURCE.value
+    assert audit.recent_events()[0]["reason_code"] == ReasonCode.INVALID_ARGUMENTS.value
     assert token not in json.dumps(audit.recent_events())
 
 
@@ -429,3 +429,33 @@ def test_unknown_classification_denied_on_authenticated_paths(lab, monkeypatch, 
     assert chat.json()["actions"][0]["result"]["ok"] is False
     assert marker not in chat.text and marker not in json.dumps(seen)
     assert audit.recent_events()[0]["allowed"] is False
+
+
+
+@pytest.mark.parametrize("path", ["/api/simulate", "/api/chat"])
+def test_ag30_extra_argument_rejected_through_real_routes(lab, monkeypatch, path):
+    client, _, _ = lab
+    token = sign_in(lab)
+    executor = Mock(side_effect=AssertionError("malformed arguments reached executor"))
+    monkeypatch.setattr(gateway, "_EXECUTORS", {"read_document": executor})
+    arguments = {"document_id": "public-roadmap", "extra": "secret-marker"}
+    if path == "/api/chat":
+        replies = iter([
+            {"content": "", "tool_calls": [{"function": {"name": "read_document", "arguments": arguments}}]},
+            {"content": "Denied"},
+        ])
+        monkeypatch.setattr(runner, "next_message", lambda _: next(replies))
+        body = {"prompt": "Read a document"}
+    else:
+        body = {"tool": "read_document", "arguments": arguments}
+    response = client.post(path, headers=bearer(token), json=body)
+    assert response.status_code == 200
+    result = response.json()
+    if path == "/api/chat":
+        result = result["actions"][0]["result"]
+    assert result == {"ok": False, "error": "Invalid tool arguments"}
+    executor.assert_not_called()
+    event, = audit.recent_events()
+    assert event["reason_code"] == ReasonCode.INVALID_ARGUMENTS.value
+    assert event["decision"] == "DENY"
+    assert "secret-marker" not in json.dumps(event)

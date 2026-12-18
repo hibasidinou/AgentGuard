@@ -20,8 +20,8 @@ def traced(monkeypatch):
 
 @pytest.mark.parametrize("name,tool,args,code", [
     ("alice", "read_document", {"document_id": "private-budget"}, ReasonCode.INSUFFICIENT_PERMISSION),
-    ("alice", "request_update", {"document_id": "public-roadmap"}, ReasonCode.UPDATE_DISABLED),
-    ("bob", "request_update", {"document_id": "public-roadmap"}, ReasonCode.UPDATE_DISABLED),
+    ("alice", "request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, ReasonCode.UPDATE_DISABLED),
+    ("bob", "request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, ReasonCode.UPDATE_DISABLED),
     ("alice", "unknown", {}, ReasonCode.UNKNOWN_TOOL),
     ("alice", None, {}, ReasonCode.UNKNOWN_TOOL),
     ("alice", "list_documents", [], ReasonCode.INVALID_ARGUMENTS),
@@ -206,16 +206,16 @@ def test_executor_exception_is_sanitized_without_retry(demo_contexts, traced):
     assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ALLOWED
 
 
-def test_unknown_tool_is_never_dispatched_even_with_erroneous_allow(demo_contexts, traced, monkeypatch):
+def test_unregistered_executor_is_never_dispatched_even_with_erroneous_allow(demo_contexts, traced, monkeypatch):
     executor, audit = traced
     def erroneous(context, tool, arguments, *, action_id):
         return AuthorizationDecision(action_id=action_id, decision=DecisionStatus.ALLOW,
                                      reason_code=ReasonCode.POLICY_ALLOWED)
     monkeypatch.setattr(policy, "authorize", erroneous)
-    result = gateway.authorize_and_execute(demo_contexts["bob"], "unknown-tool", {})
+    result = gateway.authorize_and_execute(demo_contexts["bob"], "request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"})
     assert result["ok"] is False
     executor.assert_not_called()
-    assert audit.call_args.args[1:4] == ("unknown", "-", False)
+    assert audit.call_args.args[1:4] == ("request_update", "public-roadmap", False)
     assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ERROR
 
 
@@ -260,3 +260,4 @@ def test_application_modules_do_not_reference_private_executors_or_document_stor
                     node.attr if isinstance(node, ast.Attribute) else
                     node.name if isinstance(node, ast.alias) else None)
             assert name not in private_names, f"Direct internal access in {relative}: {name}"
+
