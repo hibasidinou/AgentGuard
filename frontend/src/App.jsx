@@ -60,7 +60,7 @@ function Dashboard({ controller, state }) {
       <section className="panel"><h2>Response</h2><pre aria-live="polite">{busy ? 'Request in progress…' : result ? JSON.stringify(result, null, 2) : 'Run a simulation or an agent request.'}</pre></section>
       <section className="panel"><div className="row"><h2>Security monitoring</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
         <small>Global demo audit feed; per-role visibility is pending backend coordination.</small>
-        {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ': ' + a.actor + ' (' + a.count + ')').join(', ') : 'No alerts.'}</p>}
+        {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ': ' + a.actor + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
         <div className="scroll"><table><thead><tr><th>Actor</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
           <tbody>{events.map((e, i) => <tr key={i}><td>{e.actor}</td><td>{e.tool}</td><td>{e.target}</td><td>{e.allowed ? 'Allowed' : 'Blocked'}</td><td>{e.reason}</td></tr>)}</tbody>
         </table></div>

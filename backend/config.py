@@ -94,6 +94,9 @@ AUDIT_MAX_EVENTS_IN_MEMORY = 500
 # Rule A2 (AG-38): at least 3 denials by the same user within 2 minutes.
 ALERT_REPEATED_DENIALS_COUNT = 3
 ALERT_REPEATED_DENIALS_WINDOW_SECONDS = 120
+# Priority levels (AG-39): an alert goes one level up when its count reaches
+# each of these numbers (see backend/monitoring/severity.py).
+ALERT_LEVEL_STEP_COUNTS = (5, 10)
 
 # --- Tests and evaluation ----------------------------------------------------
 RANDOM_SEED = 42
