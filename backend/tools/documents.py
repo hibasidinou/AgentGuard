@@ -13,7 +13,7 @@ from pathlib import Path
 
 from backend.security.auth.context import SecurityContext
 from backend.schemas import ToolCall
-from backend.security.policy import visible_document_classification
+from backend.security.policy import visible_document_classification, visible_metadata
 
 DOCUMENTS_DIR = Path(__file__).resolve().parents[2] / "data" / "documents"
 
@@ -43,6 +43,11 @@ def use_store(store) -> None:
     """Read documents from this DocumentStore from now on (None goes back to the JSON files)."""
     global _STORE
     _STORE = store
+
+
+def current_store():
+    """Server-owned source for policy decisions; None in offline JSON mode."""
+    return _STORE
 
 
 def is_registered_document(document_id: object) -> bool:
@@ -100,7 +105,7 @@ def _list_from_store(context: SecurityContext) -> dict:
     """
     items = []
     for info in _STORE.list_candidates(context.user_id):
-        classification = visible_document_classification(context, info.id)
+        classification = visible_metadata(context, info)
         if classification is None:
             continue
         items.append({"id": info.id, "title": info.filename, "classification": classification})

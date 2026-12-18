@@ -592,14 +592,14 @@ def test_agent_tools_read_the_store_while_the_app_runs(client, tmp_path):
     assert response.json()["content"] == "FROM-THE-STORE"
 
 
-def test_uploads_stay_unreadable_by_the_agent_before_h2(client):
+def test_agent_can_read_public_upload(client):
     alice = login(client, "alice")
     created = upload(client, alice, classification="public").json()
     response = client.post("/api/simulate", headers=alice,
                            json={"tool": "read_document",
                                  "arguments": {"document_id": created["id"]}})
-    assert response.json()["ok"] is False
-    assert "SECRET-CONTENT-123" not in response.text
+    assert response.json()["ok"] is True
+    assert response.json()["content"] == "SECRET-CONTENT-123"
 
 
 def test_stopped_app_unplugs_the_tools(tmp_path, monkeypatch):
@@ -612,3 +612,29 @@ def test_stopped_app_unplugs_the_tools(tmp_path, monkeypatch):
     with TestClient(main.create_app()):
         assert tools_documents._STORE is not None
     assert tools_documents._STORE is None
+
+
+@pytest.mark.parametrize("classification", ["private", "confidential"])
+@pytest.mark.parametrize("owner,reader", [("alice", "bob"), ("bob", "alice")])
+def test_hidden_upload_matches_missing_in_api_and_alerts(client, classification, owner, reader):
+    creator, caller = login(client, owner), login(client, reader)
+    doc = upload(client, creator, classification=classification).json()
+    assert doc["id"] in listed(client, creator)
+    assert doc["id"] not in listed(client, caller)
+    result = client.post("/api/simulate", headers=caller,
+                         json={"tool": "list_documents", "arguments": {}})
+    assert result.json()["ok"] is True
+    assert doc["id"] not in result.text and doc["filename"] not in result.text
+
+    for candidate in (doc["id"], "doc-" + "0" * 32):
+        response = client.post("/api/simulate", headers=caller,
+                               json={"tool": "read_document", "arguments": {"document_id": candidate}})
+        assert response.status_code == 200
+        assert response.json() == {"ok": False, "error": "Unknown document"}
+        view = client.get("/api/events", headers=caller).json()
+        assert doc["id"] not in str(view) and doc["filename"] not in str(view)
+        assert view["events"][0]["reason_code"] == "UNKNOWN_RESOURCE"
+        assert view["events"][0]["resource_id"] is None
+        assert [alert["rule"] for alert in view["alerts"]] == ["A4"]
+    assert audit.recent_events()[1]["resource_id"] == doc["id"]
+    assert audit.recent_events()[1]["reason_code"] == "INSUFFICIENT_PERMISSION"
