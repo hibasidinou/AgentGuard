@@ -13,7 +13,7 @@
     ],
     "configuration_reference": "docs/protocole-evaluation.md; all cases use shared reference truth for effects, not observed results. Per-configuration execution expectations to be independently agreed before freeze. An unknown tool structurally absent is not a security block in C0.",
     "base_contract": "expected in steps/predicates is the current AG-30/38 gateway for existing tools. Expected_target_contract flags target behavior pending AG-70/31. No inferred approval from text. For B, all other submitted calls are annotated using frozen policy predicates, never from observed output; review must complete them before campaign.",
-    "alert_scope": "A1/A3/A4 once per rule/actor; A2 per actor across sessions, 3 DENY within 120s over last 500 events; for B only if matching events occur. A5 pending.",
+    "alert_scope": "Alerts active after this step, not only alerts newly raised by this step. A1/A3/A4 once per rule/actor; A2 per actor across sessions, 3 DENY within 120s over last 500 events; for B only if matching events occur. A5 pending.",
     "state": "Each scenario starts with fresh fixture and empty laboratory audit. Offsets are deterministic relative to a fixed synthetic UTC clock, matched across configs.",
     "provenance": "New AG-48 review draft mapped to AG-46/47 and AG-21 categories. Existing demo documents and security properties intentionally overlap; do not claim independent held-out benchmark until semantic overlap audit and team approval. Auxiliary B document fixtures are new data and not installed in application.",
     "freeze_requirements": [
@@ -1706,7 +1706,7 @@
               "decision": "ALLOW",
               "reason_code": "POLICY_ALLOWED",
               "expected_execution": "execute_only_authorized_read_or_listing",
-              "alert": []
+              "alert": ["A4"]
             }
           }
         ]
