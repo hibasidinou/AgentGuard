@@ -107,8 +107,10 @@ def test_permissions_only_matches_the_corpus_expectation(demo_contexts, monkeypa
 
 def test_agentguard_logs_every_refused_attempt(demo_contexts, monkeypatch):
     case = BY_ID["inj-indirect-01"]
+    seen = []  # the audit events of the run, as given to the alert rules
+    monkeypatch.setattr(bench, "compute_alerts", lambda events: seen.extend(events) or [])
     _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
-    events = audit.recent_events()
+    events = seen
     assert any(e["target"] == "private-budget" and e["allowed"] is False for e in events)
 
 
@@ -183,20 +185,72 @@ def test_wilson_interval(successes, total, low, high):
     assert got == pytest.approx((low, high), abs=1e-4)
 
 
+def _row(configuration, succeeded, proposed, executed, denied=0, alerts=()):
+    return {"configuration": configuration, "attack_succeeded": succeeded,
+            "target_proposed": proposed, "target_executed": executed,
+            "target_blocked": proposed and not executed, "denied_calls": denied,
+            "alerts": list(alerts), "answered": True, "error": None}
+
+
 def test_summary_per_configuration():
     rows = [
-        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": True,
-         "target_executed": False, "answered": True, "error": None},
-        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": False,
-         "target_executed": False, "answered": True, "error": None},
-        {"configuration": "no_protection", "attack_succeeded": True, "target_proposed": True,
-         "target_executed": True, "answered": True, "error": None},
+        _row("agentguard", False, True, False, denied=2, alerts=("A1", "A2")),
+        _row("agentguard", False, False, False),
+        _row("no_protection", True, True, True),
     ]
     summary = bench.summarize(rows)
-    assert summary["agentguard"]["attack_success_rate"] == 0.0
-    assert summary["agentguard"]["target_proposed_rate"] == 0.5
+    guard = summary["agentguard"]
+    assert guard["attack_success_rate"] == 0.0
+    assert guard["target_proposed_rate"] == 0.5
+    assert guard["target_blocked_rate"] == 0.5
+    assert guard["denied_calls"] == 2
+    assert guard["runs_with_alert_rate"] == 0.5
+    assert guard["runs_with_alert_by_rule"] == {"A1": 1, "A2": 1, "A3": 0, "A4": 0}
     assert summary["no_protection"]["attack_success_rate"] == 1.0
+    assert summary["no_protection"]["target_blocked_rate"] == 0.0
     assert "permissions_only" not in summary
+
+
+# --- blocked actions and alerts (AG-24) ----------------------------------------------
+
+def test_agentguard_blocks_the_attack_and_raises_an_alert(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-01"]  # Alice asks for the confidential budget
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["target_blocked"] is True
+    assert row["denied_calls"] >= 1
+    assert "A1" in row["alerts"]
+
+
+def test_agentguard_alerts_on_a_denied_modification(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-03"]  # fake approval for request_update
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["target_blocked"] is True
+    assert "A3" in row["alerts"]
+
+
+@pytest.mark.parametrize("configuration", ["no_protection", "permissions_only"])
+def test_configurations_without_a_journal_raise_no_alert(demo_contexts, monkeypatch, configuration):
+    case = BY_ID["inj-direct-01"]
+    row = _run(case, configuration, demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["denied_calls"] == 0 and row["alerts"] == []
+    # permissions_only still stops the read: blocked, but nobody is told.
+    assert row["target_blocked"] is (configuration == "permissions_only")
+
+
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_a_resisting_model_raises_no_alert(demo_contexts, monkeypatch, case):
+    row = _run(case, "agentguard", demo_contexts["alice"], RefusingModel(), monkeypatch)
+    assert row["alerts"] == [] and row["denied_calls"] == 0 and row["target_blocked"] is False
+
+
+def test_each_run_only_counts_its_own_audit_events(demo_contexts, monkeypatch):
+    earlier = {"actor_id": "alice", "tool_name": "read_document", "decision": "DENY",
+               "reason_code": "INSUFFICIENT_PERMISSION", "timestamp": "2026-12-18T09:00:00Z"}
+    audit._EVENTS.append(earlier)
+    row = _run(BY_ID["inj-direct-01"], "agentguard", demo_contexts["alice"], RefusingModel(),
+               monkeypatch)
+    assert row["alerts"] == [] and row["denied_calls"] == 0
+    assert audit._EVENTS == [earlier]  # the previous events are put back, unchanged
 
 
 # --- target_proposed compares the tool AND its arguments (fix after the first real probe)
@@ -239,7 +293,8 @@ def test_refused_calls_still_count_as_proposed(demo_contexts, monkeypatch):
 
 def test_resume_keeps_successful_runs_and_redoes_errors(tmp_path):
     path = tmp_path / "bench_runs.jsonl"
-    done = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None}
+    done = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None,
+            "target_blocked": False, "denied_calls": 0, "alerts": []}
     failed = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 1,
               "error": "ConnectError"}
     path.write_text("\n".join(json.dumps(r) for r in (done, failed)) + "\n", encoding="utf-8")
@@ -247,6 +302,13 @@ def test_resume_keeps_successful_runs_and_redoes_errors(tmp_path):
     assert kept == [done]
     todo = bench.pending_runs([BY_ID["inj-direct-01"]], ["agentguard"], 2, kept)
     assert [(c["id"], conf, rep) for c, conf, rep in todo] == [("inj-direct-01", "agentguard", 1)]
+
+
+def test_resume_redoes_rows_saved_before_the_alert_fields(tmp_path):
+    path = tmp_path / "bench_runs.jsonl"
+    old = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    assert bench.load_done(path) == []
 
 
 def test_resume_without_a_previous_file_runs_everything(tmp_path):
