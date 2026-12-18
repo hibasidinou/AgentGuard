@@ -6,7 +6,7 @@ const networkMessage = 'Backend unavailable. Check the local FastAPI service.';
 
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
-    result: null, events: [], alerts: [], eventsBusy: false, eventsError: '' };
+    result: null, events: [], alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '' };
 }
 
 function errorMessage(status) {
@@ -25,7 +25,7 @@ function validLogin(data) {
 
 function validIdentity(data) {
   return data && typeof data.username === 'string' && data.username.length > 0 &&
-    ['intern', 'manager'].includes(data.role);
+    ['intern', 'manager', 'admin'].includes(data.role);
 }
 
 export function createSessionController({ fetcher = (...args) => fetch(...args),
@@ -156,13 +156,15 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       if (!current(version) || eventRequest !== controller) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
       if (!response.ok || !Array.isArray(response.data?.events) || !Array.isArray(response.data?.alerts)) {
-        update({ events: [], alerts: [], eventsError: errorMessage(response.status) });
+        update({ events: [], alerts: [], uploadRejections: [], eventsError: errorMessage(response.status) });
         return;
       }
-      update({ events: response.data.events, alerts: response.data.alerts });
+      // Refused uploads come only in the admin's global view (AG-78).
+      const rejections = Array.isArray(response.data.upload_rejections) ? response.data.upload_rejections : [];
+      update({ events: response.data.events, alerts: response.data.alerts, uploadRejections: rejections });
     } catch {
       if (current(version) && eventRequest === controller) {
-        update({ events: [], alerts: [], eventsError: networkMessage });
+        update({ events: [], alerts: [], uploadRejections: [], eventsError: networkMessage });
       }
     } finally {
       if (current(version) && eventRequest === controller) {

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
+import AuditLog from './components/AuditLog.jsx';
 
 function Login({ controller, state }) {
   const locked = state.status !== 'anonymous';
@@ -33,13 +34,18 @@ function Dashboard({ controller, state }) {
   const [documentId, setDocumentId] = useState('private-budget');
   const [prompt, setPrompt] = useState('Please summarize the public-injected document.');
   const { user, busy, result, events, alerts, eventsBusy, eventsError } = state;
+  const identity = (
+    <section className="panel">
+      <div className="row"><h2>1. Authenticated identity</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
+      <p>Signed in as <strong>{user.username}</strong> — {user.role}</p>
+      <small>Role verified by the backend. Reloading the page requires signing in again.</small>
+    </section>
+  );
+  // The admin audits; it does not use the agent or the documents (AG-77, AG-78).
+  if (user.role === 'admin') return <>{identity}<AuditLog controller={controller} state={state} /></>;
   return (
     <>
-      <section className="panel">
-        <div className="row"><h2>1. Authenticated identity</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
-        <p>Signed in as <strong>{user.username}</strong> — {user.role}</p>
-        <small>Role verified by the backend. Reloading the page requires signing in again.</small>
-      </section>
+      {identity}
       <section className="cols">
         <div className="panel"><h2>2. Test security policy (no AI needed)</h2>
           <label htmlFor="document-id">Document ID</label>
@@ -58,8 +64,8 @@ function Dashboard({ controller, state }) {
         </div>
       </section>
       <section className="panel"><h2>Response</h2><pre aria-live="polite">{busy ? 'Request in progress…' : result ? JSON.stringify(result, null, 2) : 'Run a simulation or an agent request.'}</pre></section>
-      <section className="panel"><div className="row"><h2>Security monitoring</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
-        <small>Global demo audit feed; per-role visibility is pending backend coordination.</small>
+      <section className="panel"><div className="row"><h2>My security events</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
+        <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
         {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ': ' + a.actor + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
         <div className="scroll"><table><thead><tr><th>Actor</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
           <tbody>{events.map((e, i) => <tr key={i}><td>{e.actor}</td><td>{e.tool}</td><td>{e.target}</td><td>{e.allowed ? 'Allowed' : 'Blocked'}</td><td>{e.reason}</td></tr>)}</tbody>
