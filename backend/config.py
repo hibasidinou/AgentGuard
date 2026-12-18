@@ -91,10 +91,8 @@ DOCUMENT_UPLOAD_MAX_REQUEST_BYTES = 256 * 1024
 
 # --- Monitoring and alerts ---------------------------------------------------
 AUDIT_MAX_EVENTS_IN_MEMORY = 500
-# Current rule: an actor with at least 3 denials among the last 20 events.
+# Rule A2 (AG-38): at least 3 denials by the same user within 2 minutes.
 ALERT_REPEATED_DENIALS_COUNT = 3
-ALERT_RECENT_EVENTS_WINDOW = 20
-# Rule A2 planned in AG-38: 3 denials within 2 minutes for one session.
 ALERT_REPEATED_DENIALS_WINDOW_SECONDS = 120
 
 # --- Tests and evaluation ----------------------------------------------------

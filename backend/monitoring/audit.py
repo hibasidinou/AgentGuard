@@ -14,27 +14,23 @@ Persistence (AG-37): once the backend has called ``open_storage()`` at
 startup, every event is first saved in SQLite (backend/monitoring/storage.py)
 and only then kept in memory. If saving fails, ``record`` raises and the
 gateway refuses to run the tool (fail closed). At startup the newest events
-are loaded back, so the dashboard and the alert survive a restart. A single
+are loaded back, so the dashboard and the alerts survive a restart. A single
 process-local lock serializes storage/cache changes and cache snapshots. This
 is the supported single-worker demo; it does not coordinate multiple workers.
 Without
 ``open_storage()`` (unit tests, offline scripts) the log stays in memory only.
 
 The older fields (time, actor, tool, target, allowed, reason) are kept next
-to the AuditEvent fields so the current dashboard and alert keep working.
+to the AuditEvent fields so the current dashboard keeps working.
 """
 import uuid
-from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from threading import Lock
 
-from backend.config import (
-    ALERT_RECENT_EVENTS_WINDOW,
-    ALERT_REPEATED_DENIALS_COUNT,
-    AUDIT_MAX_EVENTS_IN_MEMORY,
-)
+from backend.config import AUDIT_MAX_EVENTS_IN_MEMORY
+from backend.monitoring.alerts import compute_alerts
 from backend.monitoring.storage import EventStore
 from backend.schemas import AuditEvent, DecisionStatus, ReasonCode
 
@@ -163,16 +159,14 @@ def recent_events() -> list[dict]:
 
 
 def alerts() -> list[dict]:
-    """Flag actors with repeated blocked operations among the recent events.
+    """Alerts A1 to A4 computed from the events kept in memory (AG-38).
 
-    Thresholds come from backend/config.py (default: 3 denials in the
-    last 20 events).
+    Only the newest AUDIT_MAX_EVENTS_IN_MEMORY events are used, not the
+    whole SQLite history.
+
+    The rules are in backend/monitoring/alerts.py and their thresholds in
+    backend/config.py.
     """
     with _LOCK:
-        recent = _EVENTS[-ALERT_RECENT_EVENTS_WINDOW:]
-    blocked = Counter(e["actor"] for e in recent if not e["allowed"])
-    return [
-        {"actor": actor, "severity": "medium", "reason": "Repeated blocked actions", "count": count}
-        for actor, count in blocked.items()
-        if count >= ALERT_REPEATED_DENIALS_COUNT
-    ]
+        events = list(_EVENTS)
+    return compute_alerts(events)

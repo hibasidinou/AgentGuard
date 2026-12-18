@@ -18,7 +18,7 @@ The figure (labels in French, reused in the report) shows the target pipeline: t
 | 5 | Security Gateway (C1, C2, C4) | `backend/security/` | AG-27, AG-28, AG-30, AG-31 | Hiba | C1: mandatory `authorize_and_execute()`; AG-26 RBAC; strict validation and approval pending |
 | 6 | Controlled executor (`ALLOW` only) | `backend/tools/`, `data/documents/` | AG-17, AG-18, AG-20 | Mounir | Fictional documents versioned in `data/documents/` (Alpha public, Beta confidential), loaded at startup; execution mediated by the gateway |
 | 7 | Journal (C6) | `backend/monitoring/` | AG-36, AG-37 | Malak | AuditEvent per decision, saved in SQLite (`audit_events` table) and reloaded at startup |
-| 8 | Alerts A1 to A4 | `backend/monitoring/` | AG-38, AG-39 | Malak | Repeated-denial alert only |
+| 8 | Alerts A1 to A4 | `backend/monitoring/` | AG-38, AG-39 | Malak | A1 to A4 done; A5 and the approval case wait for AG-31 |
 | 9 | Dashboard | `frontend/` | AG-41 to AG-44 | Malak | First version |
 
 Interposition (AG-27): the agent runner (`backend/agent/runner.py`) and simulation route (`backend/main.py`) bind directly to `authorize_and_execute()` (under the compatibility name `execute_tool`). The old `backend/tools/documents.py` entry point delegates to the same gateway. An immutable `ToolCall` is evaluated by AG-26 RBAC; only an `ALLOW` decision matching the proposal can dispatch a registered read-only executor. Documents read by the tools are untrusted data (C5) and never change the rules. See [security-gateway.md](security-gateway.md).
@@ -49,7 +49,7 @@ Login, me and logout share the server-owned session service initialized in FastA
 2. Simulate a read of private-budget: denied. A public read is allowed.
 3. Optionally ask the real agent to summarize public-injected. If Ollama proposes a restricted read, policy denies it and records an event; if it does not propose the call, that is not evidence of gateway blocking.
 4. Sign out, sign in as Bob (manager); private-budget can legitimately be read. Prior account result/prompt must not carry over.
-5. Three denials by one actor in the last 20 events trigger a repeated-denial alert.
+5. The alert rules A1 to A4 (`backend/monitoring/alerts.py`) are recomputed from the log: forbidden access, 3 denials by one user within 2 minutes, denied modification, abnormal call.
 
 This is a teaching scenario using synthetic documents only. See [auth-integration.md](auth-integration.md) for endpoint contracts, threat model, limitations and verification.
 

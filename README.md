@@ -78,7 +78,7 @@ Python and Node controller tests require no Ollama. `npm test` uses native Node 
 - `backend/agent/` — Ollama integration and controlled agent loop
 - `backend/security/auth/` — users, passwords, sessions, immutable context and HTTP authentication
 - `backend/security/policy.py` — current deterministic authorization rules
-- `backend/monitoring/` — auditable decisions and basic alerts
+- `backend/monitoring/` — auditable decisions and alert rules A1 to A4
 - `backend/tools/` — intentionally limited document tools
 - `frontend/` — React dashboard, session controller and Node tests
 - `tests/security/` — authentication and access-control regression tests
