@@ -15,8 +15,9 @@ from backend import config, main
 from backend.monitoring import audit
 from backend.security.auth.users import UserStore
 from backend.storage import document_store
+from backend.monitoring.upload_rejections import UploadRejectionLog
 from backend.storage.document_store import (
-    DemoDocument, DocumentStore, QuotaExceeded, UploadRejected,
+    DemoDocument, DocumentStore, QuotaExceeded, UploadRejected, clean_filename,
 )
 
 DEMOS = [
@@ -417,6 +418,164 @@ def test_uploads_survive_a_restart(client):
 def test_upload_is_not_written_to_the_audit_log(client):
     upload(client, login(client, "alice"))
     assert audit.recent_events() == []
+
+
+# --- Hiba's validator inside the store, codes of the refusals (AG-72) ---------------
+
+@pytest.mark.parametrize("filename, content, code", [
+    ("../x.txt", "x", "INVALID_NAME"),
+    ("a\u202etxt.exe", "x", "INVALID_NAME"),
+    ("a.txt", "", "INVALID_CONTENT"),
+    ("a.txt", "a\x01b", "INVALID_CONTENT"),      # control character: refused since AG-72
+    ("a.txt", "a\x85b", "INVALID_CONTENT"),      # C1 control
+    ("a.txt", "x" * (config.DOCUMENT_MAX_BYTES + 1), "FILE_TOO_LARGE"),
+])
+def test_store_refusals_carry_the_validator_code(store, users, filename, content, code):
+    with pytest.raises(UploadRejected) as error:
+        store.add(users["alice"], filename, "private", content)
+    assert error.value.code == code
+    assert str(error.value) == "File rejected"
+    assert error.value.__context__ is None and error.value.__cause__ is None
+
+
+def test_tab_and_newlines_are_still_accepted(store, users):
+    assert store.add(users["alice"], "a.txt", "private", "a\tb\r\nc").size == 6
+
+
+def test_quota_refusal_has_its_code(store, users, monkeypatch):
+    monkeypatch.setattr(document_store, "DOCUMENT_MAX_FILES_PER_USER", 0)
+    with pytest.raises(QuotaExceeded) as error:
+        store.add(users["alice"], "a.txt", "private", "x")
+    assert error.value.code == "QUOTA_REACHED"
+    assert str(error.value) == "Upload quota reached"
+
+
+def test_wrong_classification_has_no_code(store, users):
+    with pytest.raises(UploadRejected) as error:
+        store.add(users["alice"], "a.txt", "secret", "x")
+    assert error.value.code is None
+
+
+def test_clean_filename_uses_the_validator():
+    assert clean_filename("  café.txt ") == "café.txt"
+    with pytest.raises(UploadRejected) as error:
+        clean_filename("a/b.txt")
+    assert error.value.code == "INVALID_NAME"
+
+
+# --- Log of refused uploads (AG-72) ---------------------------------------------
+
+@pytest.fixture
+def rejections(tmp_path):
+    log = UploadRejectionLog(tmp_path / "docs.db")
+    log.initialize()
+    return log
+
+
+def test_rejection_log_keeps_only_time_user_and_code(rejections):
+    rejections.record(1, "INVALID_NAME")
+    rejections.record(None, "FILE_TOO_LARGE")
+    columns = [row[1] for row in sqlite3.connect(rejections.path).execute(
+        "PRAGMA table_info(upload_rejections)")]
+    assert columns == ["id", "timestamp", "user_id", "code"]
+    latest = rejections.latest()
+    assert [(r["user_id"], r["code"]) for r in latest] == [(None, "FILE_TOO_LARGE"), (1, "INVALID_NAME")]
+    assert latest[0]["timestamp"].endswith("Z")
+
+
+@pytest.mark.parametrize("user_id, code", [
+    (1, "anything"), (1, "File rejected"), (True, "INVALID_NAME"), ("1", "INVALID_NAME"),
+])
+def test_rejection_log_refuses_bad_values(rejections, user_id, code):
+    with pytest.raises(ValueError):
+        rejections.record(user_id, code)
+    assert rejections.latest() == []
+
+
+def test_database_refuses_an_unknown_code(rejections):
+    with closing(sqlite3.connect(rejections.path)) as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO upload_rejections (timestamp, user_id, code) "
+                     "VALUES ('t', 1, 'free text')")
+
+
+def logged(client):
+    """Rows of the refused-uploads table of the running app."""
+    with closing(sqlite3.connect(main.database_path())) as conn:
+        return conn.execute("SELECT * FROM upload_rejections ORDER BY id").fetchall()
+
+
+def user_id(username):
+    return UserStore().get_by_username(username).id
+
+
+@pytest.mark.parametrize("override, code", [
+    ({"filename": "../x.txt"}, "INVALID_NAME"),
+    ({"content": "a\x00b"}, "INVALID_CONTENT"),
+    ({"content": "x" * (config.DOCUMENT_MAX_BYTES + 1)}, "FILE_TOO_LARGE"),
+])
+def test_refused_upload_is_logged_with_user_and_code(client, override, code):
+    response = upload(client, login(client, "alice"), **override)
+    assert response.status_code == 422
+    assert response.json() == {"detail": "File rejected"}        # the user sees no code
+    assert [(row[2], row[3]) for row in logged(client)] == [(user_id("alice"), code)]
+
+
+def test_quota_refusal_is_logged_and_refusals_do_not_use_the_quota(client, monkeypatch):
+    monkeypatch.setattr(document_store, "DOCUMENT_MAX_FILES_PER_USER", 1)
+    alice = login(client, "alice")
+    for _ in range(3):
+        assert upload(client, alice, filename="../x.txt").status_code == 422
+    assert upload(client, alice).status_code == 201              # refusals took no room
+    assert upload(client, alice).status_code == 409
+    codes = [row[3] for row in logged(client)]
+    assert codes == ["INVALID_NAME"] * 3 + ["QUOTA_REACHED"]
+    with closing(sqlite3.connect(main.database_path())) as conn:
+        owned = conn.execute("SELECT COUNT(*) FROM documents WHERE owner_id = ?",
+                             (user_id("alice"),)).fetchone()[0]
+    assert owned == 1
+
+
+def test_oversized_requests_are_logged_without_a_user(client):
+    alice = login(client, "alice")
+    big = "x" * (config.DOCUMENT_UPLOAD_MAX_REQUEST_BYTES + 1)
+    assert upload(client, alice, content=big).status_code == 413
+    body = b'{"content":"' + b"x" * (config.DOCUMENT_UPLOAD_MAX_REQUEST_BYTES + 10) + b'"}'
+    response = client.post("/api/documents", headers={**alice, "Content-Type": "application/json"},
+                           content=iter([body]))
+    assert response.status_code == 413
+    assert [(row[2], row[3]) for row in logged(client)] == [(None, "FILE_TOO_LARGE")] * 2
+
+
+def test_log_never_holds_the_file_name_or_content(client):
+    upload(client, login(client, "alice"), filename="../SECRET-NAME.txt")
+    upload(client, login(client, "alice"), content="SECRET-CONTENT\x00")
+    assert len(logged(client)) == 2
+    assert "SECRET" not in str(logged(client))
+
+
+def test_accepted_uploads_and_request_errors_are_not_logged(client):
+    alice = login(client, "alice")
+    assert upload(client, alice).status_code == 201
+    assert upload(client, alice, classification="restricted").status_code == 422   # Pydantic
+    assert upload(client, alice, owner_id=2).status_code == 422                     # Pydantic
+    assert logged(client) == []
+
+
+def test_a_broken_log_does_not_change_the_answer(client, monkeypatch):
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(UploadRejectionLog, "record", broken)
+    response = upload(client, login(client, "alice"), filename="../x.txt")
+    assert response.status_code == 422
+    assert response.json() == {"detail": "File rejected"}
+
+
+def test_refusals_are_kept_after_a_restart(client):
+    upload(client, login(client, "alice"), filename="../x.txt")
+    with TestClient(main.create_app()):
+        pass
+    assert len(logged(client)) == 1
 
 
 # --- Wiring of the agent tools (AG-69) ------------------------------------------------

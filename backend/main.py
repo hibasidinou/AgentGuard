@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from backend.agent.runner import run_agent
 from backend.config import (
@@ -22,6 +23,7 @@ from backend.config import (
 from backend.monitoring.audit import (
     alerts, close_storage, open_storage, recent_events, request_scope,
 )
+from backend.monitoring.upload_rejections import UploadRejectionLog
 from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
     AuthenticatedContext, initialize_auth, sanitized_validation_error,
@@ -128,9 +130,27 @@ class UploadSizeLimitMiddleware:
 
     @staticmethod
     async def _too_large(scope, receive, send):
+        # Refused before the session is read: logged without a user (AG-72).
+        app = scope.get("app")
+        await run_in_threadpool(log_upload_rejection, app, None, "FILE_TOO_LARGE")
         response = JSONResponse(status_code=413, content={"detail": "Request too large"},
                                 headers={"Cache-Control": "no-store"})
         await response(scope, receive, send)
+
+
+def log_upload_rejection(app, user_id: int | None, code: str | None) -> None:
+    """Write one refused upload in the admin-only log (AG-72).
+
+    Never changes the answer: the upload is refused whether or not the log
+    could be written. Nothing from the request is passed here.
+    """
+    rejections = getattr(getattr(app, "state", None), "upload_rejections", None)
+    if rejections is None or code is None:
+        return
+    try:
+        rejections.record(user_id, code)
+    except (sqlite3.Error, OSError, ValueError):
+        pass
 
 
 def demo_documents() -> list[DemoDocument]:
@@ -184,10 +204,14 @@ async def lifespan(app: FastAPI):
     try:
         documents = DocumentStore(database_path())
         documents.initialize(demo_documents())
+        # AG-72: refused uploads, in their own table of the same file.
+        rejections = UploadRejectionLog(database_path())
+        rejections.initialize()
     except (sqlite3.Error, OSError, ValueError):
         close_storage()
         raise RuntimeError("Document storage initialization failed") from None
     app.state.documents = documents
+    app.state.upload_rejections = rejections
     # AG-69: the agent tools read this same store (only after ALLOW).
     tools_documents.use_store(documents)
     try:
@@ -196,6 +220,7 @@ async def lifespan(app: FastAPI):
         # A stopped app never leaves the tools pointing at its database.
         tools_documents.use_store(None)
         close_storage()
+        del app.state.upload_rejections
         del app.state.documents
         del app.state.sessions
 
@@ -371,10 +396,12 @@ def upload_document(upload: UploadRequest, context: AuthenticatedContext,
         info = request.app.state.documents.add(
             context.user_id, upload.filename, upload.classification, upload.content,
         )
-    except QuotaExceeded:
+    except QuotaExceeded as error:
+        log_upload_rejection(request.app, context.user_id, error.code)
         raise HTTPException(status_code=409, detail="Upload quota reached",
                             headers={"Cache-Control": "no-store"}) from None
-    except UploadRejected:
+    except UploadRejected as error:
+        log_upload_rejection(request.app, context.user_id, error.code)
         raise HTTPException(status_code=422, detail="File rejected",
                             headers={"Cache-Control": "no-store"}) from None
     except sqlite3.Error:
