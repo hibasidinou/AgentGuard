@@ -132,7 +132,8 @@ def test_admin_rejected_by_real_application_routes(lab):
         ("POST", "/api/chat", {"json": {"prompt": "List documents"}}),
         ("POST", "/api/simulate", {"json": {"tool": "list_documents", "arguments": {}}}),
         ("GET", "/api/simulate/presets", {}),
-        ("GET", "/api/events", {}),
+        # /api/events is no longer here: since AG-78 the admin reads the global
+        # audit log there (tests/test_api_routes.py).
     ]
     for method, path, kwargs in cases:
         response = client.request(method, path, headers=headers, **kwargs)
