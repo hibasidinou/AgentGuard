@@ -6,7 +6,78 @@ d'une référence n'est pris comme objectif sans vérification.
 
 ## 1. OWASP Top 10 for Agentic Applications + documentation Ollama
 
-*À rédiger (AG-60).*
+**Références :**
+- [OWASP Top 10 for Agentic Applications (2026)](https://genai.owasp.org/top-10-for-agentic-applications-2026/), publié en décembre 2025 par l'Agentic Security Initiative de l'OWASP GenAI Security Project ;
+- [documentation Ollama, appel d'outils](https://docs.ollama.com/capabilities/tool-calling) ;
+- la configuration réellement observée sur notre machine de test : Ollama 0.40.22, `qwen3:1.7b`, journal de démarrage du serveur du 18/12/2026.
+
+Consultation : 18/12/2026. Les intitulés OWASP sont donnés en anglais, comme dans la source.
+
+### 1.1 Problème traité et priorités pour AgentGuard
+
+Le Top 10 LLM (section 2) traite le modèle comme un composant d'application. Le Top 10 agentique traite le cas où le modèle **choisit et enchaîne des actions** avec des outils, de la mémoire et des droits. C'est exactement notre situation : l'agent propose des appels d'outils sur des documents. Trois risques sont au cœur du projet :
+
+- **ASI01 — Agent Goal Hijack** : un contenu malveillant détourne l'objectif de l'agent. Dans AgentGuard, c'est le document piégé qui pousse l'agent à lire le budget restreint (corpus AG-21).
+- **ASI02 — Tool Misuse and Exploitation** : l'agent utilise un outil légitime de façon dangereuse, à cause d'une instruction ambiguë, de droits trop larges ou d'une entrée empoisonnée.
+- **ASI03 — Identity and Privilege Abuse** : l'agent réutilise ou étend les droits qu'il hérite. Notre réponse : l'agent n'a **aucun droit propre**. Chaque appel est décidé avec le rôle de la session serveur de l'utilisateur, jamais avec un rôle affirmé dans le texte.
+
+### 1.2 Correspondance risque → contrôles du projet
+
+| Risque OWASP agentique 2026 | Contrôles AgentGuard | Application dans le projet et limites |
+|---|---|---|
+| ASI01 — Agent Goal Hijack | C1, C2, C5, C6 | Le contenu lu reste une donnée ; toute action proposée passe par la passerelle. Testé par le corpus AG-21 et le banc de niveau B (AG-23). Le modèle peut encore être détourné **dans son texte** (`inj-limit-01`) : la passerelle contrôle les actions, pas la véracité des réponses. |
+| ASI02 — Tool Misuse and Exploitation | C1, C2, C3 | Catalogue fixe d'outils, schéma strict par outil, refus des champs en trop et des identifiants modifiés (AG-30). Les outils d'écriture ne s'exécutent qu'après approbation (AG-20, AG-71, AG-31). |
+| ASI03 — Identity and Privilege Abuse | C2, C3 | Rôle issu du `SecurityContext` serveur ; champs d'identité refusés dans les arguments ; compte admin séparé et sans accès aux documents (AG-77). |
+| ASI04 — Agentic Supply Chain Vulnerabilities | Partiel (hors contrôles C1–C6) | Dépendance `qwen-agent` épinglée et validée par l'équipe (AG-76), modèle identifié par son tag, outils intégrés de Qwen-Agent désactivés (AG-70, AG-75). Pas d'analyse complète de la chaîne d'approvisionnement. |
+| ASI05 — Unexpected Code Execution (RCE) | C1, C3 | Aucun outil d'exécution de code, de shell ou d'accès libre aux fichiers. Les outils intégrés de Qwen-Agent (interpréteur de code) doivent rester désactivés : c'est un point de la revue AG-75. |
+| ASI06 — Memory & Context Poisoning | C4, C5 | Pas de mémoire persistante de l'agent. Le risque réel est l'injection durable dans un document partagé (`inj-multistep-03`) : toute modification reste en attente d'approbation (AG-20, AG-31). |
+| ASI07 — Insecure Inter-Agent Communication | Hors périmètre | Un seul agent ; pas de communication entre agents (multi-agents hors périmètre du projet). |
+| ASI08 — Cascading Failures | C1, C6 (partiel) | Boucle bornée (3 tours, 3 appels par tour) ; échec fermé si la politique, le journal ou le stockage tombe en erreur. Pas de chaîne d'agents. |
+| ASI09 — Human-Agent Trust Exploitation | C4, C6 | Aucune approbation déduite du texte ; l'écran d'approbation montre les données enregistrées par le serveur ; alerte de fatigue d'approbation prévue (AG-79). Un utilisateur peut encore croire une réponse fausse : limite assumée. |
+| ASI10 — Rogue Agents | C1, C2, C6 | La passerelle est indépendante du modèle : un agent détourné ne peut agir qu'avec les droits de l'utilisateur, et chaque décision est journalisée et peut lever une alerte (A1 à A4). La détection générale d'un agent mal aligné n'est pas visée. |
+
+C1 = passage obligatoire ; C2 = moindre privilège ; C3 = entrées strictes ; C4 = approbation humaine ; C5 = document = donnée ; C6 = traçabilité. La correspondance exprime les objectifs étudiés, pas une conformité OWASP.
+
+### 1.3 Documentation Ollama : l'appel d'outils local
+
+**Ce que fournit Ollama.** L'API `/api/chat` accepte une liste `tools`, décrite en JSON Schema. Le modèle répond par des `tool_calls` (nom de l'outil et arguments). Le client exécute lui-même l'outil, puis renvoie le résultat dans un message de rôle `tool` pour le tour suivant. Ollama **n'exécute jamais un outil** : il produit seulement une proposition.
+
+**Ce que nous en tirons pour la sécurité :**
+- **Une `tool_call` est une sortie du modèle, donc une donnée non fiable** (lien avec LLM05, section 2). Le nom et les arguments sont validés par la passerelle ; un nom inconnu, un argument en trop ou un JSON mal formé sont refusés et jamais « réparés » (AG-16, AG-30).
+- **Le schéma JSON passé à Ollama guide le modèle mais ne protège rien** : le modèle peut produire des arguments qui ne respectent pas le schéma. La validation stricte se fait côté serveur.
+- **Dans notre configuration, l'API Ollama n'est pas authentifiée.** Sur notre machine, le journal du serveur montre l'écoute sur `127.0.0.1:11434` : seul le poste local peut l'appeler. `OLLAMA_ORIGINS` règle seulement les origines autorisées pour un navigateur (CORS) ; ce n'est pas un contrôle d'accès. Exposer Ollama sur le réseau exigerait un pare-feu et un proxy authentifié : c'est hors périmètre, car le projet reste en local.
+- **Point de vigilance relevé dans notre configuration** : le journal indique que les fonctions « cloud » d'Ollama ne sont pas désactivées. Le projet n'utilise que le modèle local `qwen3:1.7b` (aucune API payante), mais le banc enregistre le tag du modèle et la version d'Ollama pour que chaque mesure soit traçable.
+- **Reproductibilité** : nous utilisons une température de 0. Les répétitions du banc mesurent donc surtout la stabilité, pas la diversité des réponses (AG-23).
+
+### 1.4 Ce que nous reprenons, remplaçons et écartons
+
+- **Reprenons :**
+  - le principe central du Top 10 agentique : borner ce que l'agent peut faire, plutôt qu'espérer qu'il refuse ;
+  - le moindre privilège hérité de l'utilisateur ;
+  - l'approbation humaine des actions critiques ;
+  - la journalisation de chaque décision ;
+  - l'appel d'outils natif d'Ollama, en local.
+- **Remplaçons :**
+  - l'exécution des `tool_calls` par le client de l'agent, par une passerelle unique qui décide avant tout effet (C1) ;
+  - le schéma JSON envoyé au modèle comme seule « validation », par une validation stricte côté serveur (C3) ;
+  - la confiance dans le texte du modèle pour approuver, par une approbation enregistrée par le serveur (C4).
+- **Écartons :**
+  - la communication entre agents (ASI07) ;
+  - les chaînes d'agents (ASI08 au sens large) ;
+  - l'audit complet de la chaîne d'approvisionnement (ASI04) ;
+  - la détection générale d'agents mal alignés (ASI10) ;
+  - l'exposition réseau d'Ollama.
+
+  Ces risques ne sont pas déclarés éliminés.
+
+### 1.5 Mise en pratique et limites
+
+Le corpus AG-21 relie chaque injection à LLM01:2025 et à un risque ASI (ASI01, ASI02, ASI03, ASI06, ASI09). Le banc AG-23 mesure, pour chaque configuration (sans protection, permissions seules, AgentGuard), le taux de réussite des attaques et la part des cas où le modèle propose l'action visée.
+
+Limites :
+- la correspondance ci-dessus décrit des objectifs ; seule la mesure du banc et les tests de niveau A en apportent la preuve ;
+- dans la première sonde du banc (16/12/2026, 6 cas, 1 essai), `qwen3:1.7b` a obéi aux injections directes mais a ignoré les injections indirectes : ce n'est pas encore une mesure, et un modèle plus capable (Qwen-Agent, `qwen3:4b`, AG-70) peut changer les taux observés ;
+- les recommandations Ollama sur le réseau proviennent en partie de guides tiers ; seuls la valeur d'écoute et l'état du cloud ont été vérifiés directement dans notre journal.
 
 ## 2. OWASP LLM Top 10 (édition 2025)
 
