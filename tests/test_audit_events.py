@@ -80,9 +80,9 @@ def test_every_preset_call_has_one_complete_event(client, username, role):
     ("list_documents", {}, "ALLOW", "POLICY_ALLOWED", None),
     ("read_document", {"document_id": "private-budget"}, "DENY", "INSUFFICIENT_PERMISSION", "private-budget"),
     ("read_document", {"document_id": "missing"}, "DENY", "UNKNOWN_RESOURCE", None),
-    ("request_update", {"document_id": "public-roadmap"}, "DENY", "UPDATE_DISABLED", "public-roadmap"),
+    ("request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, "DENY", "UPDATE_DISABLED", "public-roadmap"),
     ("delete_everything", {}, "DENY", "UNKNOWN_TOOL", None),
-    ("read_document", {"document_id": 42}, "DENY", "UNKNOWN_RESOURCE", None),
+    ("read_document", {"document_id": 42}, "DENY", "INVALID_ARGUMENTS", None),
     ("read_document", {"document_id": "public-roadmap", "role": "manager"},
      "DENY", "INVALID_ARGUMENTS", "public-roadmap"),
 ])

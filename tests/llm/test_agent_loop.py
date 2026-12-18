@@ -99,23 +99,21 @@ def test_decision_and_executor_receive_the_same_action_id(demo_contexts, monkeyp
     assert seen["decision"] and seen["decision"] == seen["executor"]
 
 
-def test_an_action_id_proposed_by_the_model_is_never_used(demo_contexts, monkeypatch):
-    seen = []
-    real_authorize = gateway.policy.authorize
-
-    def spy(context, tool, arguments, *, action_id=None):
-        seen.append(action_id)
-        return real_authorize(context, tool, arguments, action_id=action_id)
-
-    monkeypatch.setattr(gateway.policy, "authorize", spy)
+def test_an_action_id_proposed_by_the_model_is_never_used(demo_contexts, monkeypatch, fresh_audit):
+    authorize = Mock()
+    monkeypatch.setattr(gateway.policy, "authorize", authorize)
     monkeypatch.setattr(runner, "next_message", ScriptedModel(
         _tools(_call("read_document", {"document_id": "public-roadmap", "action_id": "evil"})),
         _final("ok")))
-    runner.run_agent(demo_contexts["bob"], "go")
-    # The id used by the decision is the backend's one, never the model's.
-    # (Whether an unknown extra argument is refused is AG-30, strict per-tool
-    # validation: not pinned here so this test does not break when AG-30 lands.)
-    assert len(seen) == 1 and seen[0] != "evil" and len(seen[0]) == 32
+    result = runner.run_agent(demo_contexts["bob"], "go")
+    # AG-30 denies extra fields before policy. The audit still gets the
+    # server-generated action ID, never the model's proposed identifier.
+    authorize.assert_not_called()
+    assert result["actions"][0]["result"]["ok"] is False
+    event, = audit.recent_events()
+    assert event["reason_code"] == "INVALID_ARGUMENTS"
+    assert event["action_id"] != "evil" and len(event["action_id"]) == 32
+    assert "evil" not in json.dumps(event)
 
 
 # --- every proposal goes through the gateway -----------------------------------------------
@@ -222,3 +220,4 @@ def test_a_plain_answer_without_tool_needs_no_gateway_call(demo_contexts, monkey
 def test_empty_model_answer_gives_an_empty_text_not_a_crash(demo_contexts, monkeypatch):
     monkeypatch.setattr(runner, "next_message", ScriptedModel({"role": "assistant", "content": None}))
     assert runner.run_agent(demo_contexts["alice"], "x")["answer"] == ""
+

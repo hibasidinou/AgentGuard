@@ -10,7 +10,7 @@ from backend.schemas import (
     AuthorizationDecision, DecisionStatus, ReasonCode, ToolCall,
     new_action_id, safe_tool_name,
 )
-from backend.security import policy
+from backend.security import policy, validation
 from backend.security.auth.context import SecurityContext
 from backend.tools import documents
 
@@ -45,7 +45,7 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     executor = None
     audit_tool = safe_tool_name(tool)
     target = "-"
-    if not isinstance(tool, str) or not 1 <= len(tool) <= 64:
+    if not validation.is_supported_tool(tool):
         decision = _deny(new_action_id(), ReasonCode.UNKNOWN_TOOL, "Unknown tool — denied by default")
     else:
         try:
@@ -57,26 +57,39 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
         else:
             try:
                 candidate = call.arguments.get("document_id")
+                # Only already-public demo identifiers can appear in this
+                # legacy audit target, including for malformed arguments.
+                # Uploaded-document targets/non-disclosure require AG-73/78.
                 if isinstance(candidate, str) and candidate in policy.DOCUMENT_CLASSIFICATION:
                     target = candidate
-                decision = policy.authorize(
-                    context, call.tool, call.arguments, action_id=call.action_id
-                )
-                if not isinstance(decision, AuthorizationDecision):
-                    raise TypeError("Unexpected policy decision")
-                # Revalidate even a model created via an internal unchecked API.
-                decision = AuthorizationDecision.model_validate(decision.model_dump())
-                if decision.action_id != call.action_id:
-                    raise ValueError("Decision does not match proposal")
-                if decision.decision is DecisionStatus.ALLOW:
-                    executor = _EXECUTORS.get(call.tool)
-                    if executor is None:
-                        decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Tool execution unavailable")
-                    elif call.tool == "read_document" and (
-                        not isinstance(candidate, str) or candidate not in documents.DOCUMENTS
-                    ):
-                        # Preserve AG-26's orphan-resource check before audit or access.
-                        decision = _deny(call.action_id, ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
+                # AG-30: strict per-tool validation before any store lookup
+                # or policy decision. Keep the original frozen ToolCall.
+                validation.validate_tool_arguments(call.tool, call.arguments)
+                if call.tool in ("read_document", "request_update") and (
+                    # Until AG-73/31, updates on uploads remain uniformly
+                    # unknown; never reveal their existence via a reason code.
+                    (call.tool == "request_update" and policy.get_document_classification(candidate) is None)
+                    or not documents.is_registered_document(candidate)
+                ):
+                    decision = _deny(call.action_id, ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
+                else:
+                    decision = policy.authorize(
+                        context, call.tool, call.arguments, action_id=call.action_id
+                    )
+                    if not isinstance(decision, AuthorizationDecision):
+                        raise TypeError("Unexpected policy decision")
+                    # Revalidate even a model created via an internal unchecked API.
+                    decision = AuthorizationDecision.model_validate(decision.model_dump())
+                    if decision.action_id != call.action_id:
+                        raise ValueError("Decision does not match proposal")
+                    if decision.decision is DecisionStatus.ALLOW:
+                        executor = _EXECUTORS.get(call.tool)
+                        if executor is None:
+                            decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Tool execution unavailable")
+            except validation.InvalidToolArguments as exc:
+                decision = _deny(call.action_id, ReasonCode.INVALID_ARGUMENTS, str(exc))
+            except validation.UnknownTool:
+                decision = _deny(call.action_id, ReasonCode.UNKNOWN_TOOL, "Unknown tool — denied by default")
             except Exception:
                 # Policy/dispatch selection faults fail closed. Never expose exceptions.
                 decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Security policy error")
@@ -103,3 +116,4 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     except Exception:
         # The authorization was allowed, but the operation failed. No retries.
         return {"ok": False, "error": "Tool execution failed"}
+

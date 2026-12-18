@@ -46,7 +46,7 @@ def test_audit_rejects_inconsistent_or_untyped_codes(allowed, code):
     ("read_document", {"document_id": "untrusted-resource-marker"}, ReasonCode.UNKNOWN_RESOURCE),
     ("list_documents", ["untrusted-argument-marker"], ReasonCode.INVALID_ARGUMENTS),
     ("read_document", {"document_id": "private-budget"}, ReasonCode.INSUFFICIENT_PERMISSION),
-    ("request_update", {"document_id": "public-roadmap"}, ReasonCode.UPDATE_DISABLED),
+    ("request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, ReasonCode.UPDATE_DISABLED),
 ])
 def test_real_denial_audit_is_sanitized_and_never_dispatches(demo_contexts, monkeypatch, tool, args, code):
     executor = Mock(return_value={"ok": True})
@@ -59,3 +59,4 @@ def test_real_denial_audit_is_sanitized_and_never_dispatches(demo_contexts, monk
     assert event["reason_code"] == code.value
     assert "untrusted-" not in json.dumps(event)
     assert "untrusted-" not in json.dumps(result)
+
