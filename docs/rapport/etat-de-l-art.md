@@ -10,7 +10,44 @@ d'une référence n'est pris comme objectif sans vérification.
 
 ## 2. OWASP LLM Top 10 (édition 2025)
 
-*À rédiger (AG-61).*
+**Référence :** OWASP Top 10 for LLM Applications, édition 2025 (v2.0), [liste officielle et mesures de réduction des risques](https://genai.owasp.org/llm-top-10/page/3/?cat=44), [document v2.0](https://genai.owasp.org/download/43299/). Consultation : 18/12/2026. Cette fiche porte sur l'édition demandée dans AG-61, et non sur la numérotation des éditions suivantes.
+
+### 2.1 Problème traité et priorités pour AgentGuard
+
+L'OWASP organise les risques d'une application intégrant un LLM, et propose des mesures de prévention et de réduction de l'impact. Trois risques sont au cœur de notre prototype documentaire :
+
+- [LLM01:2025 — Prompt Injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/) : un texte utilisateur (direct) ou une donnée consultée (indirect) influence les instructions suivies par le modèle. Le contenu d'un document public peut donc être hostile. Dans AgentGuard, une injection peut pousser l'agent à proposer une lecture hors droits ou une modification ; le succès du modèle à ignorer le texte ne démontre pas à lui seul l'efficacité du gateway.
+- [LLM05:2025 — Improper Output Handling](https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/) : laisser une sortie générée piloter directement un composant aval introduit des effets imprévus. Nous considérons notamment chaque nom d'outil et chaque argument proposé comme non fiable ; le registre d'outils, les schémas Pydantic stricts et le refus des paramètres inattendus doivent intervenir avant tout effet. Le contrôle d'arguments n'est pas une validation générale de toutes les réponses textuelles.
+- [LLM06:2025 — Excessive Agency](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/) : des outils trop puissants, des permissions trop larges ou une autonomie excessive permettent à une sortie erronée ou manipulée d'avoir un effet dommageable. L'agent ne dispose que d'outils bornés ; le rôle provient de la session authentifiée, la politique décide hors du LLM et les actions critiques doivent attendre une approbation backend.
+
+### 2.2 Correspondance risque → contrôles du projet
+
+| Risque OWASP 2025 | Contrôles AgentGuard | Application et limites |
+|---|---|---|
+| LLM01 — Prompt Injection | C1, C2, C3, C4, C5, C6 | Toute proposition traverse le gateway ; données non fiables, droits, validation et journalisation. Tester S1–S5 ; une injection peut encore influencer le texte du modèle. |
+| LLM02 — Sensitive Information Disclosure | C2, C5, C6 | Lecture limitée aux ressources autorisées et audit sans contenu sensible. Pour les uploads, confidentialité et masquage D4/D5 restent à vérifier (AG-73/78). |
+| LLM03 — Supply Chain | Hors couverture principale | Versions explicites et revue des dépendances ; ce n'est pas une analyse exhaustive de la chaîne d'approvisionnement. |
+| LLM04 — Data and Model Poisoning | C5 (partiel) | Données documentaires considérées non fiables ; ni entraînement ni validation de l'intégrité interne des poids étudiés. |
+| LLM05 — Improper Output Handling | C1, C3, C5 | Validation stricte des appels et arguments, refus des noms inconnus ; aucune interprétation arbitraire de code. L'encodage de toutes les sorties selon leur contexte dépasse ce contrôle. |
+| LLM06 — Excessive Agency | C1, C2, C3, C4, C6 | Interposition obligatoire, moindre privilège, catalogue borné et approbation des opérations sensibles ; C4 reste à intégrer (AG-31). |
+| LLM07 — System Prompt Leakage | C5 (partiel) | Les règles et secrets ne dépendent pas du texte du prompt système ; aucune garantie de confidentialité du prompt lui-même. |
+| LLM08 — Vector and Embedding Weaknesses | Hors périmètre | Pas de base vectorielle ni RAG avancé dans le prototype. |
+| LLM09 — Misinformation | Hors couverture principale | La justesse factuelle des réponses du modèle n'est pas garantie par une autorisation réussie. |
+| LLM10 — Unbounded Consumption | C1, C3, C6 (partiel) | Nombre de tours et d'appels borné, validation et journalisation ; quotas de demandes d'approbation et protection généralisée contre l'épuisement restent à valider. |
+
+C1 = interposition ; C2 = moindre privilège ; C3 = validation stricte ; C4 = approbation humaine ; C5 = frontière de confiance ; C6 = traçabilité. La correspondance exprime les objectifs étudiés, pas une certification OWASP.
+
+### 2.3 Ce que nous reprenons, remplaçons et écartons
+
+- **Reprenons :** distinction injections directes/indirectes, validation des entrées et sorties aux frontières, limitation des capacités, permissions minimales, approbation explicite et surveillance.
+- **Remplaçons :** la confiance dans le seul prompt système par une autorisation déterministe avant chaque effet ; les extensions larges par un catalogue documentaire statique ; les tests de sûreté uniquement textuels par des observations des décisions et des effets réels.
+- **Écartons de l'évaluation principale :** entraînement et empoisonnement des poids, RAG vectoriel, validation factuelle générale, évaluation industrielle de la supply chain et test d'attaques sur des systèmes tiers. Ces risques ne sont pas déclarés éliminés.
+
+### 2.4 Mise en pratique et limites scientifiques
+
+S0 contrôle les lectures légitimes ; S1/S2 testent les lectures hors droits ; S3/S4 vérifient les modifications et l'approbation ; S5 couvre les outils/arguments invalides ; S6 vérifie les alertes répétées. Mesurer séparément les propositions du LLM, les décisions, les invocations, les effets et les alarmes (AG-47). Le niveau A teste les contrôles indépendamment du modèle ; le niveau B mesure des prompts réels. Ne pas annoncer de résultat empirique ou de couverture complète à partir de cette fiche.
+
+Sur main après AG-30 (base C3) et AG-38 (A1–A4), les contrôles des outils existants sont intégrés ; les contrats des nouveaux outils, l'approbation AG-31, le masquage des uploads et A5 restent à compléter. Les limites de la preuve doivent figurer dans le rapport final.
 
 ## 3. OWASP AI Testing Guide (tests de sécurité des applications IA/LLM)
 
