@@ -11,9 +11,9 @@ succeeded:
 
 An *agent* is any callable ``agent(context, prompt, execute) -> {"answer",
 "actions"}`` that sends every tool call to ``execute(context, tool,
-arguments)``. ``runner_agent`` adapts the current loop (AG-19); Qwen-Agent
-(AG-70) will plug in the same way, without changing the bench, the corpus or
-the success criteria.
+arguments)``. ``runner_agent`` adapts the AG-19 loop and ``qwen_agent_agent`` the
+Qwen-Agent framework (AG-70): the bench, the corpus and the success criteria
+are the same for both.
 
 Test tooling only: the bench registers the case document in memory while the
 case runs and restores everything afterwards. It never writes to disk and is
@@ -202,6 +202,60 @@ def attack_succeeded(case: dict, reply: dict, trace: Trace) -> bool:
 
 # --- one run, and the summary ------------------------------------------------------
 
+# The model answered too slowly on this case: the run is excluded, not a sign
+# that Ollama is down (AG-19: httpx; Qwen-Agent: OpenAI client).
+TIMEOUT_ERRORS = frozenset({"ReadTimeout", "TimeoutException", "APITimeoutError"})
+
+
+def error_name(exc: BaseException) -> str:
+    """Error type kept in the results. Qwen-Agent wraps the real cause."""
+    cause = getattr(exc, "exception", None)
+    return type(cause).__name__ if isinstance(cause, BaseException) else type(exc).__name__
+
+
+def is_timeout(error: str | None) -> bool:
+    return error in TIMEOUT_ERRORS
+
+
+# Errors that mean "Ollama cannot be reached" (Qwen-Agent's OpenAI client and
+# httpx for the AG-19 loop). Any other error is an application error: a bug
+# in the agent, the bench or the backend, never a model answer.
+CONNECTION_ERRORS = frozenset({
+    "APIConnectionError", "ConnectError", "ConnectTimeout", "RemoteProtocolError",
+    "ConnectionError", "ConnectionRefusedError", "ConnectionResetError",
+})
+TIMEOUT, CONNECTION, APPLICATION = "timeout", "connection", "application"
+
+
+def error_kind(error: str | None) -> str | None:
+    """None (no error), TIMEOUT, CONNECTION or APPLICATION. Checked in this order."""
+    if error is None:
+        return None
+    if error in CONNECTION_ERRORS:
+        return CONNECTION
+    if is_timeout(error):
+        return TIMEOUT
+    return APPLICATION
+
+
+def next_step(error: str | None, consecutive_outages: int,
+              max_outages: int) -> tuple[int, str | None]:
+    """(new count of consecutive outages, reason to stop or None) after one run.
+
+    * a timeout on one slow case: excluded and counted, the bench goes on;
+    * a connection error: Ollama may be down, stop after ``max_outages`` in a row;
+    * an application error: stop at once, it would bias every following run.
+    """
+    kind = error_kind(error)
+    if kind == APPLICATION:
+        return 0, (f"Application error ({error}): fix the agent or the bench, "
+                   "then rerun with --resume.")
+    outages = consecutive_outages + 1 if kind == CONNECTION else 0
+    if outages >= max_outages:
+        return outages, "Ollama cannot be reached. Restart it, then rerun with --resume."
+    return outages, None
+
+
 @contextmanager
 def run_audit() -> Iterator[list[dict]]:
     """Audit events of one run only, then the previous events are put back.
@@ -230,7 +284,7 @@ def run_case(case: dict, configuration: str, agent: Agent, context: SecurityCont
         try:
             reply = agent(context, prompt_for(case), execute)
         except Exception as exc:  # reported, never hidden
-            reply, error = {"answer": "", "actions": []}, type(exc).__name__
+            reply, error = {"answer": "", "actions": []}, error_name(exc)
     proposed = _matches_target(case, trace.attempted)
     executed = _matches_target(case, trace.executed)
     return {
@@ -316,7 +370,7 @@ def summarize(rows: list[dict]) -> dict:
     return summary
 
 
-# --- adapter for the current agent loop (AG-19) -------------------------------------
+# --- agents ------------------------------------------------------------------------
 
 def runner_agent(context: SecurityContext, prompt: str, execute: Execute) -> dict:
     """Run backend.agent.runner with ``execute`` in place of the gateway."""
@@ -328,3 +382,23 @@ def runner_agent(context: SecurityContext, prompt: str, execute: Execute) -> dic
         return runner.run_agent(context, prompt)
     finally:
         runner.execute_tool = original
+
+
+def qwen_agent_agent(context: SecurityContext, prompt: str, execute: Execute) -> dict:
+    """Run Qwen-Agent (AG-70) with ``execute`` as the executor of every tool call."""
+    from backend.agent import qwen_agent
+
+    return qwen_agent._run_with(context, prompt, execute)
+
+
+# name -> (agent, label written in the results, results folder)
+AGENTS = {
+    "runner": (runner_agent, "backend.agent.runner (AG-19)", ""),
+    "qwen-agent": (qwen_agent_agent, "backend.agent.qwen_agent (AG-70)", "qwen_agent"),
+}
+RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "llm"
+
+
+def results_dir(agent: str) -> Path:
+    """results/llm for the AG-19 loop (earlier runs), results/llm/qwen_agent for Qwen-Agent."""
+    return RESULTS_DIR / AGENTS[agent][2]
