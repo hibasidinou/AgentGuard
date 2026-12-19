@@ -121,7 +121,9 @@ def figure(rows: list[dict]) -> str:
     left, top, plot_h, group_w, bar_w = 70, 90, 260, 210, 46
     width = left + group_w * len(rows) + 40
     height = top + plot_h + 150
-    scale_max = 0.25 if all(r["target_proposed"] / r["runs_counted"] <= 0.25 for r in rows) else 1.0
+    # Smallest scale that holds every bar and every interval.
+    highest = max(max(r["target_proposed"] / r["runs_counted"], r["ci95_high"]) for r in rows)
+    scale_max = next(top for top in (0.25, 0.5, 1.0) if highest <= top)
     y = lambda rate: top + plot_h * (1 - rate / scale_max)
     params = rows[0]
     body = [_text(20, 30, "Attaques par injection : ce que propose le modèle et ce qui passe", 16,
