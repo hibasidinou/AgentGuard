@@ -59,7 +59,10 @@ Execute = Callable[[SecurityContext, object, object], dict]
 # The model only ever talks to the local Ollama server.
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 TOOL_ERROR = {"ok": False, "error": "Tool call failed"}
-STOPPED = "Stopped after the configured tool-call limit."
+# Shown to the user when the loop limit is reached (AG-81): plain French, the
+# working language of the dashboard, instead of an internal message.
+STOPPED = ("Je n'ai pas pu terminer cette demande. Reformulez-la plus simplement, "
+           "par exemple avec le nom exact du fichier.")
 
 
 def llm_config() -> dict:

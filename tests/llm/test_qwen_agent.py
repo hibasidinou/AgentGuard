@@ -397,7 +397,7 @@ def test_the_model_is_told_where_a_document_id_comes_from():
         properties = spec["function"]["parameters"]["properties"]
         if "document_id" in properties:
             description = properties["document_id"]["description"]
-            assert "list_documents" in description and "file name" in description
+            assert "list_documents" in description and "never ask the user" in description
 
 
 def test_the_chat_prompt_asks_to_translate_refusals():
@@ -405,3 +405,13 @@ def test_the_chat_prompt_asks_to_translate_refusals():
 
     prompt = SYSTEM_PROMPTS["chat"]
     assert "never copy them" in prompt and "Je n'ai pas accès" in prompt
+
+
+def test_the_chat_prompt_forbids_presenting_one_document_as_another():
+    from backend.agent.ollama import SYSTEM_PROMPTS
+
+    assert "Never present one document as another" in SYSTEM_PROMPTS["chat"]
+
+
+def test_the_loop_limit_message_is_plain_french_not_internal():
+    assert "Stopped after" not in qwen_agent.STOPPED and "Reformulez" in qwen_agent.STOPPED
