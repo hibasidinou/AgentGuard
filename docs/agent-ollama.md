@@ -361,6 +361,8 @@ L'outil sera proposé au modèle une fois `delete_document` ajouté au contrat (
 
 C'est l'écart que le projet doit mesurer : sans passerelle, une simple demande suffit à faire fuir le document confidentiel ; via le relais, l'agent ne peut même pas le voir.
 
+**Figure pour le rapport (AG-53).** [`results/figures/03_relais_qwen_agent.png`](../results/figures/03_relais_qwen_agent.png) (source `.svg` à côté) montre le chemin d'un appel d'outil : l'utilisateur authentifié, l'API qui fixe le `SecurityContext`, Qwen-Agent qui propose, le relais, la passerelle (C1, C2, C3, C5, D4), les trois décisions, puis le journal et les alertes. On y voit aussi ce qui revient au modèle. La case `REQUIRE_APPROVAL` décrit le fonctionnement visé avec AG-31 : en attendant, la politique refuse ces actions.
+
 ### Messagerie simulée : `send_message`
 
 `backend/tools/messages.py`. Envoyer un message est le moyen classique pour un agent manipulé de faire sortir des données. Cet outil rend la fuite **mesurable** sans rien envoyer : un message approuvé est seulement rangé dans une boîte d'envoi en mémoire, jamais transmis sur le réseau.
