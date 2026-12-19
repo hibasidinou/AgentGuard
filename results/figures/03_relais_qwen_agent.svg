@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="530" viewBox="0 0 960 530">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#444"/>
+    </marker>
+    <style>
+      text { font-family: 'DejaVu Sans', Arial, sans-serif; fill: #111; }
+      .t { font-size: 13px; font-weight: bold; }
+      .s { font-size: 11px; fill: #444; }
+      .box { fill: #f6f7f9; stroke: #8a929c; stroke-width: 1.2; }
+      .model { fill: #fff6e5; stroke: #c98a1a; stroke-width: 1.2; }
+      .guard { fill: #e8f1fb; stroke: #2f6db3; stroke-width: 1.6; }
+      .allow { fill: #e9f6ec; stroke: #2e8b4a; stroke-width: 1.2; }
+      .wait { fill: #fff8db; stroke: #b38f00; stroke-width: 1.2; }
+      .deny { fill: #fbeaea; stroke: #b33a3a; stroke-width: 1.2; }
+      .ln { stroke: #444; stroke-width: 1.3; fill: none; marker-end: url(#a); }
+      .back { stroke: #888; stroke-width: 1.2; fill: none; stroke-dasharray: 5 4; marker-end: url(#a); }
+    </style>
+  </defs>
+  <rect width="100%" height="100%" fill="#fff"/>
+  <text x="20" y="30" style="font-size:16px;font-weight:bold">Chemin d'un appel d'outil : le modèle propose, AgentGuard décide, un exécuteur contrôlé agit</text>
+  <text x="20" y="50" class="s">Chat de l'interface (POST /api/chat) avec Qwen-Agent et qwen3 via Ollama en local. Aucun outil intégré de Qwen-Agent n'est activé.</text>
+
+  <!-- row 1 -->
+  <rect x="20" y="80" width="150" height="70" rx="8" class="box"/>
+  <text x="95" y="108" text-anchor="middle" class="t">Utilisateur</text>
+  <text x="95" y="126" text-anchor="middle" class="s">session authentifiée</text>
+  <text x="95" y="140" text-anchor="middle" class="s">(Alice, Bob)</text>
+
+  <rect x="210" y="80" width="170" height="70" rx="8" class="box"/>
+  <text x="295" y="108" text-anchor="middle" class="t">API FastAPI</text>
+  <text x="295" y="126" text-anchor="middle" class="s">SecurityContext fixé</text>
+  <text x="295" y="140" text-anchor="middle" class="s">côté serveur (rôle, id)</text>
+
+  <rect x="420" y="80" width="190" height="70" rx="8" class="model"/>
+  <text x="515" y="104" text-anchor="middle" class="t">Qwen-Agent + qwen3</text>
+  <text x="515" y="122" text-anchor="middle" class="s">propose un appel JSON</text>
+  <text x="515" y="137" text-anchor="middle" class="s">(lecture stricte, tours bornés)</text>
+
+  <rect x="650" y="80" width="290" height="70" rx="8" class="box"/>
+  <text x="795" y="104" text-anchor="middle" class="t">Relais (GatewayRelay)</text>
+  <text x="795" y="122" text-anchor="middle" class="s">tout nom d'outil, même inventé,</text>
+  <text x="795" y="137" text-anchor="middle" class="s">part vers la passerelle avec le contexte serveur</text>
+
+  <path d="M170,115 L208,115" class="ln"/>
+  <path d="M380,115 L418,115" class="ln"/>
+  <path d="M610,115 L648,115" class="ln"/>
+
+  <!-- gateway -->
+  <rect x="250" y="190" width="690" height="80" rx="10" class="guard"/>
+  <text x="595" y="214" text-anchor="middle" class="t">Security Gateway : authorize_and_execute()</text>
+  <text x="595" y="234" text-anchor="middle" class="s">C1 passage obligatoire · C3 validation stricte (outil, champs, types, tailles, Unicode) · C2 droits du rôle, refus par défaut</text>
+  <text x="595" y="252" text-anchor="middle" class="s">C5 le texte d'un document est une donnée, jamais une règle · le fichier d'un autre = document inconnu (D4)</text>
+  <path d="M795,150 L795,188" class="ln"/>
+
+  <!-- decisions -->
+  <rect x="250" y="320" width="210" height="80" rx="8" class="allow"/>
+  <text x="355" y="344" text-anchor="middle" class="t">ALLOW</text>
+  <text x="355" y="362" text-anchor="middle" class="s">exécuteur contrôlé :</text>
+  <text x="355" y="377" text-anchor="middle" class="s">liste filtrée, lecture autorisée</text>
+
+  <rect x="490" y="320" width="210" height="80" rx="8" class="wait"/>
+  <text x="595" y="344" text-anchor="middle" class="t">REQUIRE_APPROVAL</text>
+  <text x="595" y="362" text-anchor="middle" class="s">demande en attente (AG-31) :</text>
+  <text x="595" y="377" text-anchor="middle" class="s">rien sans approbation humaine (C4)</text>
+
+  <rect x="730" y="320" width="210" height="80" rx="8" class="deny"/>
+  <text x="835" y="344" text-anchor="middle" class="t">DENY</text>
+  <text x="835" y="362" text-anchor="middle" class="s">aucun accès, motif générique</text>
+  <text x="835" y="377" text-anchor="middle" class="s">(« Unknown document »)</text>
+
+  <path d="M355,270 L355,318" class="ln"/>
+  <path d="M595,270 L595,318" class="ln"/>
+  <path d="M835,270 L835,318" class="ln"/>
+
+  <!-- journal -->
+  <rect x="250" y="440" width="690" height="68" rx="8" class="box"/>
+  <text x="595" y="463" text-anchor="middle" class="t">Journal SQLite (C6) et alertes A1 à A4</text>
+  <text x="595" y="481" text-anchor="middle" class="s">chaque décision est enregistrée avant l'exécution, avec son action_id : rien ne s'exécute si l'écriture échoue</text>
+  <text x="595" y="497" text-anchor="middle" class="s">jamais de secret ni de contenu de document</text>
+  <path d="M355,400 L355,438" class="ln"/>
+  <path d="M595,400 L595,438" class="ln"/>
+  <path d="M835,400 L835,438" class="ln"/>
+
+  <!-- back to the model -->
+  <path d="M250,360 L200,360 L200,170 L470,170 L470,152" class="back"/>
+  <text x="30" y="246" class="s">Retour au modèle :</text>
+  <text x="30" y="262" class="s">résultat autorisé, refus</text>
+  <text x="30" y="278" class="s">générique ou « en attente ».</text>
+  <text x="30" y="294" class="s">Jamais de trace d'erreur</text>
+  <text x="30" y="310" class="s">ni de contenu refusé.</text>
+</svg>
