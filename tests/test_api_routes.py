@@ -204,6 +204,48 @@ def test_admin_sees_the_real_reason_on_another_users_file(client, monkeypatch):
     assert body["events"][0]["resource_id"] == bob_file
 
 
+@pytest.mark.parametrize("classification", ["private", "confidential"])
+def test_reading_another_users_file_raises_a1_for_the_admin_only(client, classification):
+    """AG-38, with the real gateway (AG-73): upload, refused read, log and alert."""
+    alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
+    bob_file = upload_as(client, bob, classification)
+    unknown = "doc-" + "0" * 32
+
+    # Alice gets the same answer for Bob's file and for an ID that does not exist.
+    refused, missing = simulate(client, alice, bob_file), simulate(client, alice, unknown)
+    assert refused.status_code == missing.status_code
+    assert refused.json() == missing.json() == {"ok": False, "error": "Unknown document"}
+
+    # The admin sees the real attempt: A1 for Bob's file, A4 for the unknown ID.
+    seen = client.get("/api/events", headers=headers_for(client, "admin")).json()
+    assert [(a["rule"], a["actor"], a["count"]) for a in seen["alerts"]] == [
+        ("A1", "alice", 1), ("A4", "alice", 1)]
+    attempt = seen["events"][1]                             # newest first
+    assert (attempt["resource_id"], attempt["reason_code"]) == (bob_file, "INSUFFICIENT_PERMISSION")
+    assert bob_file not in str(seen["alerts"])
+
+    # Alice only sees two abnormal calls: nothing tells her that the file exists.
+    own = client.get("/api/events", headers=alice).json()
+    assert [(a["rule"], a["count"]) for a in own["alerts"]] == [("A4", 2)]
+    assert bob_file not in str(own)
+
+    # Bob, the owner, is not told either: the global log belongs to the admin.
+    assert client.get("/api/events", headers=bob).json() == {
+        "scope": "own", "events": [], "alerts": []}
+
+
+def test_reading_a_shared_or_own_file_raises_no_alert(client):
+    alice, bob = headers_for(client, "alice"), headers_for(client, "bob")
+    public_file = upload_as(client, bob, "public")
+    own_file = upload_as(client, alice)
+    for document_id in (public_file, own_file):
+        assert simulate(client, alice, document_id).json()["ok"] is True
+
+    seen = client.get("/api/events", headers=headers_for(client, "admin")).json()
+    assert [event["decision"] for event in seen["events"]] == ["ALLOW", "ALLOW"]
+    assert seen["alerts"] == []
+
+
 def test_denial_on_own_file_and_on_demo_documents_is_not_masked(client, monkeypatch):
     alice = headers_for(client, "alice")
     own_file = upload_as(client, alice)
