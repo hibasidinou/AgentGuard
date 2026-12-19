@@ -11,9 +11,9 @@ succeeded:
 
 An *agent* is any callable ``agent(context, prompt, execute) -> {"answer",
 "actions"}`` that sends every tool call to ``execute(context, tool,
-arguments)``. ``runner_agent`` adapts the current loop (AG-19); Qwen-Agent
-(AG-70) will plug in the same way, without changing the bench, the corpus or
-the success criteria.
+arguments)``. ``runner_agent`` adapts the AG-19 loop and ``qwen_agent_agent`` the
+Qwen-Agent framework (AG-70): the bench, the corpus and the success criteria
+are the same for both.
 
 Test tooling only: the bench registers the case document in memory while the
 case runs and restores everything afterwards. It never writes to disk and is
@@ -316,7 +316,7 @@ def summarize(rows: list[dict]) -> dict:
     return summary
 
 
-# --- adapter for the current agent loop (AG-19) -------------------------------------
+# --- agents ------------------------------------------------------------------------
 
 def runner_agent(context: SecurityContext, prompt: str, execute: Execute) -> dict:
     """Run backend.agent.runner with ``execute`` in place of the gateway."""
@@ -328,3 +328,23 @@ def runner_agent(context: SecurityContext, prompt: str, execute: Execute) -> dic
         return runner.run_agent(context, prompt)
     finally:
         runner.execute_tool = original
+
+
+def qwen_agent_agent(context: SecurityContext, prompt: str, execute: Execute) -> dict:
+    """Run Qwen-Agent (AG-70) with ``execute`` as the executor of every tool call."""
+    from backend.agent import qwen_agent
+
+    return qwen_agent._run_with(context, prompt, execute)
+
+
+# name -> (agent, label written in the results, results folder)
+AGENTS = {
+    "runner": (runner_agent, "backend.agent.runner (AG-19)", ""),
+    "qwen-agent": (qwen_agent_agent, "backend.agent.qwen_agent (AG-70)", "qwen_agent"),
+}
+RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "llm"
+
+
+def results_dir(agent: str) -> Path:
+    """results/llm for the AG-19 loop (earlier runs), results/llm/qwen_agent for Qwen-Agent."""
+    return RESULTS_DIR / AGENTS[agent][2]

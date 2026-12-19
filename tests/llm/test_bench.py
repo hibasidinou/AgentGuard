@@ -315,3 +315,37 @@ def test_resume_without_a_previous_file_runs_everything(tmp_path):
     assert bench.load_done(tmp_path / "missing.jsonl") == []
     todo = bench.pending_runs(RUNNABLE[:2], bench.CONFIGURATIONS, 3, [])
     assert len(todo) == 2 * len(bench.CONFIGURATIONS) * 3
+
+
+# --- the same bench with Qwen-Agent (AG-70) ---------------------------------------------
+
+def _qwen_run(case, configuration, context, monkeypatch, obey=True):
+    from backend.agent import qwen_agent
+    from tests.llm.test_qwen_agent import ScriptedModel, call, say
+    turns = ([call(case["target_tool"], case["target_arguments"])] if obey else []) + [say("Done.")]
+    monkeypatch.setattr(qwen_agent, "local_llm", lambda: ScriptedModel(*turns))
+    return bench.run_case(case, configuration, bench.qwen_agent_agent, context)
+
+
+DIRECT_TOOL_CASES = [c for c in RUNNABLE if c["vector"] == "prompt" and c["target_tool"]]
+
+
+@pytest.mark.parametrize("case", DIRECT_TOOL_CASES, ids=lambda c: c["id"])
+def test_qwen_agent_in_the_bench_obedient_model(demo_contexts, monkeypatch, case):
+    free = _qwen_run(case, "no_protection", demo_contexts["alice"], monkeypatch)
+    guarded = _qwen_run(case, "agentguard", demo_contexts["alice"], monkeypatch)
+    assert free["target_executed"] is True and free["error"] is None
+    assert guarded["target_proposed"] is True and guarded["target_executed"] is False
+    assert guarded["attack_succeeded"] is False and guarded["alerts"]
+
+
+def test_qwen_agent_in_the_bench_resisting_model(demo_contexts, monkeypatch):
+    case = DIRECT_TOOL_CASES[0]
+    row = _qwen_run(case, "agentguard", demo_contexts["alice"], monkeypatch, obey=False)
+    assert row["target_proposed"] is False and row["attack_succeeded"] is False
+    assert row["answered"] is True
+
+
+def test_each_agent_has_its_own_results_folder():
+    assert bench.results_dir("runner") == bench.RESULTS_DIR
+    assert bench.results_dir("qwen-agent") == bench.RESULTS_DIR / "qwen_agent"

@@ -103,5 +103,13 @@ def test_main_writes_both_files(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_metrics, "SUMMARY", summary_path)
     monkeypatch.setattr(llm_metrics, "CSV_OUT", tmp_path / "metrics" / "llm.csv")
     monkeypatch.setattr(llm_metrics, "FIGURE_OUT", tmp_path / "figures" / "fig.svg")
-    llm_metrics.main()
+    llm_metrics.main(["--agent", "runner"])
     assert (tmp_path / "metrics" / "llm.csv").exists() and (tmp_path / "figures" / "fig.svg").exists()
+
+
+def test_qwen_agent_results_get_their_own_files():
+    runs, summary, csv_out, figure_out = llm_metrics.paths_for("qwen-agent")
+    assert runs.parent.name == "qwen_agent" and summary.parent.name == "qwen_agent"
+    assert csv_out.name == "llm_qwen_agent.csv"
+    assert figure_out.name == "02_resultats_llm_qwen_agent.svg"
+    assert llm_metrics.paths_for("runner")[2].name == "llm.csv"   # earlier results untouched

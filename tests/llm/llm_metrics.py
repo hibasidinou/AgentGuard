@@ -16,7 +16,12 @@ in the table. The SVG is written directly: no charting dependency.
 A reminder that matters when reading the figure: if the model resists, that
 does not show AgentGuard works. Level A tests show that.
 
-Run: python -m tests.llm.llm_metrics
+Run: python -m tests.llm.llm_metrics                 # Qwen-Agent runs (AG-70)
+     python -m tests.llm.llm_metrics --agent runner  # AG-19 loop runs
+
+Qwen-Agent results go to results/metrics/llm_qwen_agent.csv and
+results/figures/02_resultats_llm_qwen_agent.svg; the AG-19 ones keep their
+earlier names (llm.csv, 02_resultats_llm.svg).
 """
 from __future__ import annotations
 
@@ -171,13 +176,30 @@ def figure(rows: list[dict]) -> str:
             + "".join(body) + "</svg>\n")
 
 
-def main() -> None:
-    summary = json.loads(SUMMARY.read_text(encoding="utf-8"))
-    rows = table(load_runs(RUNS), summary)
-    write_csv(rows, CSV_OUT)
-    FIGURE_OUT.parent.mkdir(parents=True, exist_ok=True)
-    FIGURE_OUT.write_text(figure(rows), encoding="utf-8")
-    for path in (CSV_OUT, FIGURE_OUT):
+def paths_for(agent: str) -> tuple[Path, Path, Path, Path]:
+    """(runs, summary, csv, figure) of one agent."""
+    if agent == "runner":
+        return RUNS, SUMMARY, CSV_OUT, FIGURE_OUT
+    source = bench.results_dir(agent)
+    suffix = "_" + bench.AGENTS[agent][2]
+    return (source / "bench_runs.jsonl", source / "bench_summary.json",
+            CSV_OUT.with_name(f"llm{suffix}.csv"),
+            FIGURE_OUT.with_name(f"02_resultats_llm{suffix}.svg"))
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Level B table and figure (AG-24)")
+    parser.add_argument("--agent", choices=list(bench.AGENTS), default="qwen-agent")
+    args = parser.parse_args(argv)
+    runs_path, summary_path, csv_out, figure_out = paths_for(args.agent)
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    rows = table(load_runs(runs_path), summary)
+    write_csv(rows, csv_out)
+    figure_out.parent.mkdir(parents=True, exist_ok=True)
+    figure_out.write_text(figure(rows), encoding="utf-8")
+    for path in (csv_out, figure_out):
         print(path.relative_to(ROOT))
 
 
