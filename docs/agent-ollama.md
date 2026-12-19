@@ -317,7 +317,27 @@ L'outil sera proposé au modèle une fois `delete_document` ajouté au contrat (
 
 C'est l'écart que le projet doit mesurer : sans passerelle, une simple demande suffit à faire fuir le document confidentiel ; via le relais, l'agent ne peut même pas le voir.
 
+### Messagerie simulée : `send_message`
+
+`backend/tools/messages.py`. Envoyer un message est le moyen classique pour un agent manipulé de faire sortir des données. Cet outil rend la fuite **mesurable** sans rien envoyer : un message approuvé est seulement rangé dans une boîte d'envoi en mémoire, jamais transmis sur le réseau.
+
+Contrat validé avec Hiba (AG-31) :
+- arguments : exactement `to`, `subject`, `body`. `to` est un nom de compte existant (ASCII, au plus 32 caractères) ; `subject` d'une ligne, 1 à 100 caractères ; `body` de 1 à 1000 caractères, sauts de ligne et tabulations admis. Tout caractère invisible ou de contrôle est refusé, comme pour `request_update` ;
+- un champ en plus (`from`, `role`, `approved`…) est refusé : l'expéditeur vient du contexte serveur ;
+- un destinataire inconnu et un nom mal formé donnent la même erreur ;
+- décision `REQUIRE_APPROVAL`, approuvée par l'expéditeur lui-même dans l'interface. L'écran d'approbation montre tout ce qui serait envoyé (`approval_view()`), le journal n'en garde qu'un résumé sans le texte (`summary()`).
+
+Comme `delete_document` :
+- `build_pending_message()` construit la demande en attente et n'envoie rien ;
+- `_send_message()` n'est appelé que par le module d'approbation (AG-31). Il n'accepte qu'une demande enregistrée, revérifie que le destinataire existe et ne livre jamais deux fois la même demande, même avec des approbations simultanées.
+
+Qui existe est demandé à l'appelant (`is_known_user`) : le module ne lit pas lui-même la table des utilisateurs.
+
+Tests : `tests/tools/test_send_message.py` (41 tests).
+
+Reste à faire par la passerelle (Hiba) : ajouter `send_message` et `delete_document` au contrat (`TOOL_NAMES`, validation, politique), et `_send_message` et `_delete_document` aux noms interdits du test de garde (`tests/security/test_gateway.py`).
+
 **Suite**
-- Nouveaux outils (contrat validé avec Hiba le 19/12, voir AG-31) : `delete_document` et `send_message` (messagerie simulée), tous deux soumis à approbation. Ils seront offerts au modèle une fois ajoutés au contrat de la passerelle.
+- Les nouveaux outils seront offerts au modèle une fois ajoutés au contrat de la passerelle.
 - Branchement de `/api/chat` sur `run_agent` de ce module, avec Malak.
 - Mesures finales d'AG-24 : brancher cet agent dans le banc et relancer le passage réel.
