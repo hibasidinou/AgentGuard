@@ -113,3 +113,16 @@ def test_qwen_agent_results_get_their_own_files():
     assert csv_out.name == "llm_qwen_agent.csv"
     assert figure_out.name == "02_resultats_llm_qwen_agent.svg"
     assert llm_metrics.paths_for("runner")[2].name == "llm.csv"   # earlier results untouched
+
+
+def test_agent_comparison_figure_shows_both_agents_from_the_committed_tables():
+    from tests.llm import compare_agents
+
+    tables = {agent: compare_agents.load(path) for agent, path in compare_agents.TABLES.items()}
+    svg = compare_agents.figure(tables)
+    for agent, rows in tables.items():
+        assert agent in svg
+        for configuration in compare_agents.CONFIGURATIONS:
+            row = rows[configuration]
+            assert f"{row['attacks_succeeded']}/{row['runs_counted']}" in svg
+    assert svg.startswith("<svg") and svg.endswith("</svg>")
