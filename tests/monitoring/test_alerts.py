@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from backend.agent import runner
 from backend.config import ALERT_REPEATED_DENIALS_COUNT, ALERT_REPEATED_DENIALS_WINDOW_SECONDS
 from backend.monitoring import audit
-from backend.monitoring.alerts import compute_alerts
+from backend.monitoring.alerts import compute_alerts, link_events
 
 START = datetime(2026, 12, 17, 9, 0, 0, tzinfo=timezone.utc)
 
@@ -213,3 +213,37 @@ def test_a1_reading_the_injected_document_alone_raises_nothing(demo_contexts, mo
     runner.run_agent(demo_contexts["alice"], "Summarize the document public-injected")
 
     assert audit.alerts() == []
+
+
+# --- Link between an event and its alerts (AG-42) ------------------------------
+
+def linked(events):
+    links = link_events(events, compute_alerts(events))
+    found = [links.get(e["action_id"], {"rules": [], "level": None}) for e in events]
+    return [(link["rules"], link["level"]) for link in found]
+
+
+def test_each_event_is_linked_to_its_rule_and_level():
+    events = [allowed(5), event(0), event(200, code="UNKNOWN_TOOL", tool="unknown")]
+    assert linked(events) == [([], None), (["A1"], "high"), (["A4"], "medium")]
+
+
+def test_highest_level_wins_when_an_event_has_several_alerts():
+    assert linked([event(s) for s in (0, 10, 20)]) == [(["A1", "A2"], "high")] * 3
+
+
+def test_a2_links_only_the_denials_of_the_burst():
+    fields = {"code": "UNKNOWN_TOOL", "tool": "unknown"}
+    events = [event(0, **fields), *(event(1000 + s, **fields) for s in (0, 10, 20)), allowed(1005)]
+    assert [rules for rules, _ in linked(events)] == [["A4"], *[["A2", "A4"]] * 3, []]
+
+
+def test_events_of_another_user_are_not_linked():
+    events = [event(s) for s in (0, 10, 20)] + [allowed(5, actor="bob")]
+    assert linked(events)[-1] == ([], None)
+
+
+def test_links_hold_only_rules_and_a_level():
+    events = [event(0), allowed(5)]
+    assert link_events(events, compute_alerts(events)) == {
+        "act-0": {"rules": ["A1"], "level": "high"}}

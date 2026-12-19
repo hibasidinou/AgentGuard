@@ -33,7 +33,7 @@ from backend.config import (
     ALERT_REPEATED_DENIALS_COUNT,
     ALERT_REPEATED_DENIALS_WINDOW_SECONDS,
 )
-from backend.monitoring.severity import RULE_LEVELS, priority_level
+from backend.monitoring.severity import LEVELS, RULE_LEVELS, priority_level
 from backend.schemas import DecisionStatus, ReasonCode
 
 # Tools that change data. Names that the gateway does not know yet are
@@ -67,9 +67,13 @@ RULES = {
 }
 
 
+def _parse(timestamp: str) -> datetime:
+    # ISO 8601 in UTC, for example "2026-12-17T09:00:00Z".
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+
+
 def _time(event: dict) -> datetime:
-    # Stored as ISO 8601 in UTC, for example "2026-12-17T09:00:00Z".
-    return datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+    return _parse(event["timestamp"])
 
 
 def _is_denied(event: dict) -> bool:
@@ -152,3 +156,34 @@ def compute_alerts(events: list[dict]) -> list[dict]:
         if burst:
             alerts.append(_alert("A2", actor, burst))
     return sorted(alerts, key=lambda alert: (alert["rule"], alert["actor"]))
+
+
+def link_events(events: list[dict], alerts: list[dict]) -> dict[str, dict]:
+    """Which alerts each event belongs to, by ``action_id`` (AG-42).
+
+    ``alerts`` must come from ``compute_alerts`` on these same events. The
+    dashboard therefore never has to apply the rules itself. Each linked event
+    has ``rules`` (for example ["A1", "A2"]) and ``level``, the highest level
+    of these alerts. An event without an alert is not in the result.
+
+    For A2, only the denials inside the reported burst are linked.
+    """
+    by_key = {(alert["rule"], alert["actor"]): alert for alert in alerts}
+    links = {}
+    for event in events:
+        found = []
+        for rule, matches in (("A1", is_a1), ("A2", _is_denied), ("A3", is_a3), ("A4", is_a4)):
+            alert = by_key.get((rule, event.get("actor_id")))
+            if alert is None or not matches(event):
+                continue
+            if rule == "A2" and not (
+                _parse(alert["first_seen"]) <= _time(event) <= _parse(alert["last_seen"])
+            ):
+                continue
+            found.append(alert)
+        if found:
+            links[event["action_id"]] = {
+                "rules": [alert["rule"] for alert in found],
+                "level": max((alert["level"] for alert in found), key=LEVELS.index),
+            }
+    return links

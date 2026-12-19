@@ -140,7 +140,7 @@ def test_user_never_sees_alerts_about_others(client, monkeypatch):
     other = {**FAKE_EVENT, "actor_id": "bob", "actor": "bob"}
     monkeypatch.setattr(main, "recent_events", lambda: [other] * 3)
     assert client.get("/api/events", headers=alice).json() == {
-        "scope": "own", "events": [], "alerts": []}
+        "scope": "own", "events": [], "alerts": [], "event_alerts": {}}
 
 
 def test_refused_uploads_are_shown_to_the_admin_only(client):
@@ -223,15 +223,19 @@ def test_reading_another_users_file_raises_a1_for_the_admin_only(client, classif
     attempt = seen["events"][1]                             # newest first
     assert (attempt["resource_id"], attempt["reason_code"]) == (bob_file, "INSUFFICIENT_PERMISSION")
     assert bob_file not in str(seen["alerts"])
+    assert seen["event_alerts"][attempt["action_id"]] == {"rules": ["A1"], "level": "high"}
+    assert bob_file not in str(seen["event_alerts"])
 
     # Alice only sees two abnormal calls: nothing tells her that the file exists.
     own = client.get("/api/events", headers=alice).json()
     assert [(a["rule"], a["count"]) for a in own["alerts"]] == [("A4", 2)]
+    assert [own["event_alerts"][e["action_id"]] for e in own["events"]] == [
+        {"rules": ["A4"], "level": "medium"}] * 2
     assert bob_file not in str(own)
 
     # Bob, the owner, is not told either: the global log belongs to the admin.
     assert client.get("/api/events", headers=bob).json() == {
-        "scope": "own", "events": [], "alerts": []}
+        "scope": "own", "events": [], "alerts": [], "event_alerts": {}}
 
 
 def test_reading_a_shared_or_own_file_raises_no_alert(client):
