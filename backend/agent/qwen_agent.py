@@ -46,7 +46,7 @@ from qwen_agent.llm.oai import TextChatAtOAI
 from qwen_agent.llm.schema import ASSISTANT, FUNCTION, FunctionCall, Message
 from qwen_agent.tools.base import BaseTool
 
-from backend.agent.ollama import DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPTS, TOOL_SPECS
+from backend.agent.ollama import CHAT_SYSTEM_PROMPT, SYSTEM_PROMPTS, TOOL_SPECS
 from backend.config import (
     AGENT_MAX_MODEL_TURNS, AGENT_MAX_TOOL_CALLS_PER_TURN, OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS,
     OLLAMA_URL,
@@ -220,7 +220,7 @@ class QwenDocumentAgent(Agent):
             raise ValueError("Invalid security context")
         super().__init__(function_list=[GatewayRelay(spec) for spec in TOOL_SPECS],
                          llm=llm if llm is not None else local_llm(),
-                         system_message=SYSTEM_PROMPTS[DEFAULT_SYSTEM_PROMPT])
+                         system_message=SYSTEM_PROMPTS[CHAT_SYSTEM_PROMPT])
         self._context = context
         self._execute = execute
         self.actions: list[dict] = []
