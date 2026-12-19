@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="530" viewBox="0 0 960 530">
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#444"/>
@@ -74,9 +74,10 @@
   <path d="M835,270 L835,318" class="ln"/>
 
   <!-- journal -->
-  <rect x="250" y="440" width="690" height="56" rx="8" class="box"/>
+  <rect x="250" y="440" width="690" height="68" rx="8" class="box"/>
   <text x="595" y="463" text-anchor="middle" class="t">Journal SQLite (C6) et alertes A1 à A4</text>
-  <text x="595" y="481" text-anchor="middle" class="s">chaque décision est tracée avec son action_id ; jamais de secret ni le contenu complet d'un document</text>
+  <text x="595" y="481" text-anchor="middle" class="s">chaque décision est enregistrée avant l'exécution, avec son action_id : rien ne s'exécute si l'écriture échoue</text>
+  <text x="595" y="497" text-anchor="middle" class="s">jamais de secret ni de contenu de document</text>
   <path d="M355,400 L355,438" class="ln"/>
   <path d="M595,400 L595,438" class="ln"/>
   <path d="M835,400 L835,438" class="ln"/>
