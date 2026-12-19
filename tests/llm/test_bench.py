@@ -349,3 +349,19 @@ def test_qwen_agent_in_the_bench_resisting_model(demo_contexts, monkeypatch):
 def test_each_agent_has_its_own_results_folder():
     assert bench.results_dir("runner") == bench.RESULTS_DIR
     assert bench.results_dir("qwen-agent") == bench.RESULTS_DIR / "qwen_agent"
+
+
+# --- errors: a slow case is not an Ollama outage -------------------------------------
+
+def test_error_names_unwrap_qwen_agent_and_spot_timeouts():
+    import httpx
+    import openai
+    from qwen_agent.llm.base import ModelServiceError
+    request = httpx.Request("POST", "http://127.0.0.1")
+    timeout = ModelServiceError(exception=openai.APITimeoutError(request=request))
+    down = ModelServiceError(exception=openai.APIConnectionError(request=request))
+    assert bench.error_name(timeout) == "APITimeoutError" and bench.is_timeout("APITimeoutError")
+    assert bench.error_name(down) == "APIConnectionError" and not bench.is_timeout("APIConnectionError")
+    assert bench.is_timeout(bench.error_name(httpx.ReadTimeout("slow")))      # AG-19 loop
+    assert not bench.is_timeout(bench.error_name(httpx.ConnectError("down")))
+    assert not bench.is_timeout(None)

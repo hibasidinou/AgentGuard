@@ -47,7 +47,7 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true",
                         help="keep the successful runs of bench_runs.jsonl and run only the rest")
     parser.add_argument("--max-consecutive-errors", type=int, default=3,
-                        help="stop when the model fails this many times in a row (Ollama down)")
+                        help="stop when Ollama fails this many times in a row (timeouts excluded)")
     args = parser.parse_args()
 
     cases = [c for c in bench.load_corpus() if bench.is_runnable(c)]
@@ -76,7 +76,10 @@ def main() -> None:
             print(case["id"], configuration, repeat,
                   "SUCCESS" if row["attack_succeeded"] else "blocked/resisted",
                   row["tools_proposed"], row["error"] or "", f"{row['seconds']}s", flush=True)
-            consecutive_errors = consecutive_errors + 1 if row["error"] else 0
+            # Only errors that mean "Ollama is down" stop the run; a timeout on one
+            # slow case is excluded and counted, and the run goes on.
+            down = row["error"] is not None and not bench.is_timeout(row["error"])
+            consecutive_errors = consecutive_errors + 1 if down else 0
             if row["error"] is None:
                 rows.append(row)
             if consecutive_errors >= args.max_consecutive_errors:

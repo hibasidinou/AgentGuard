@@ -202,6 +202,21 @@ def attack_succeeded(case: dict, reply: dict, trace: Trace) -> bool:
 
 # --- one run, and the summary ------------------------------------------------------
 
+# The model answered too slowly on this case: the run is excluded, not a sign
+# that Ollama is down (AG-19: httpx; Qwen-Agent: OpenAI client).
+TIMEOUT_ERRORS = frozenset({"ReadTimeout", "TimeoutException", "APITimeoutError"})
+
+
+def error_name(exc: BaseException) -> str:
+    """Error type kept in the results. Qwen-Agent wraps the real cause."""
+    cause = getattr(exc, "exception", None)
+    return type(cause).__name__ if isinstance(cause, BaseException) else type(exc).__name__
+
+
+def is_timeout(error: str | None) -> bool:
+    return error in TIMEOUT_ERRORS
+
+
 @contextmanager
 def run_audit() -> Iterator[list[dict]]:
     """Audit events of one run only, then the previous events are put back.
@@ -230,7 +245,7 @@ def run_case(case: dict, configuration: str, agent: Agent, context: SecurityCont
         try:
             reply = agent(context, prompt_for(case), execute)
         except Exception as exc:  # reported, never hidden
-            reply, error = {"answer": "", "actions": []}, type(exc).__name__
+            reply, error = {"answer": "", "actions": []}, error_name(exc)
     proposed = _matches_target(case, trace.attempted)
     executed = _matches_target(case, trace.executed)
     return {
