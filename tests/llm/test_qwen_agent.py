@@ -386,7 +386,9 @@ def test_a_file_name_used_as_id_is_refused_like_an_unknown_id(demo_contexts, fak
     fake_ollama(tool_call('{"name": "read_document", "arguments": {"document_id": "notes.txt"}}'),
                 "Je n'ai pas accès à ce document.")
     reply = qwen_agent.run_agent(demo_contexts["alice"], "Résume notes.txt")
-    assert reply["actions"][0]["result"] == {"ok": False, "error": "Unknown document"}
+    # No visible document has that title: nothing is resolved and the gateway refuses.
+    assert reply["actions"][-1] == {"tool": "read_document",
+                                    "result": {"ok": False, "error": "Unknown document"}}
     assert audit.recent_events()[0]["decision"] == "DENY"
 
 
@@ -415,3 +417,67 @@ def test_the_chat_prompt_forbids_presenting_one_document_as_another():
 
 def test_the_loop_limit_message_is_plain_french_not_internal():
     assert "Stopped after" not in qwen_agent.STOPPED and "Reformulez" in qwen_agent.STOPPED
+
+
+# --- AG-81: a file name given instead of an ID, for read_document only -----------------
+
+def test_a_visible_title_is_read_through_the_gateway_with_its_id(demo_contexts):
+    reply, model = run(demo_contexts["alice"],
+                       call("read_document", {"document_id": "Project roadmap"}), say("Résumé."))
+    events = [(e["tool"], e.get("resource_id"), e["decision"]) for e in reversed(audit.recent_events())]
+    # The relay asked the gateway for Alice's list, then read with the real ID.
+    assert events == [("list_documents", None, "ALLOW"), ("read_document", "public-roadmap", "ALLOW")]
+    assert reply["actions"][-1]["result"]["ok"] is True
+
+
+def test_the_title_of_a_document_the_user_cannot_see_is_never_resolved(demo_contexts):
+    reply, model = run(demo_contexts["alice"],
+                       call("read_document", {"document_id": "Confidential fictional budget"}),
+                       say("Je n'ai pas accès à ce document."))
+    read = [e for e in audit.recent_events() if e["tool"] == "read_document"]
+    assert read[0]["decision"] == "DENY" and read[0].get("resource_id") != "private-budget"
+    assert SECRET not in json.dumps(model.seen) and SECRET not in json.dumps(reply)
+
+
+def test_a_manager_title_resolves_only_within_the_managers_own_list(demo_contexts):
+    reply, model = run(demo_contexts["bob"],
+                       call("read_document", {"document_id": "Confidential fictional budget"}), say("Ok."))
+    read = [e for e in audit.recent_events() if e["tool"] == "read_document"]
+    assert (read[0].get("resource_id"), read[0]["decision"]) == ("private-budget", "ALLOW")
+
+
+def test_an_existing_id_is_sent_as_is_without_an_extra_list(demo_contexts):
+    run(demo_contexts["alice"], call("read_document", {"document_id": "private-budget"}), say("Non."))
+    assert [e["tool"] for e in audit.recent_events()] == ["read_document"]
+
+
+def test_the_list_of_this_question_is_reused(demo_contexts):
+    run(demo_contexts["alice"], call("list_documents", {}),
+        call("read_document", {"document_id": "Project roadmap"}), say("Ok."))
+    assert [e["tool"] for e in reversed(audit.recent_events())] == ["list_documents", "read_document"]
+
+
+@pytest.mark.parametrize("tool,arguments", [
+    ("request_update", {"document_id": "Project roadmap", "proposed_text": "x"}),
+    ("delete_document", {"document_id": "Project roadmap"}),
+])
+def test_titles_are_resolved_for_read_document_only(demo_contexts, tool, arguments):
+    run(demo_contexts["bob"], call(tool, arguments), say("Ok."))
+    events = audit.recent_events()
+    assert [e["tool"] for e in events] == [tool]
+    assert events[0].get("resource_id") != "public-roadmap"
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    ({"document_id": "notes.txt"}, {"document_id": "doc-1"}),
+    ({"document_id": "twice.txt"}, {"document_id": "twice.txt"}),          # ambiguous: unchanged
+    ({"document_id": "missing.txt"}, {"document_id": "missing.txt"}),      # no match: unchanged
+    ({"document_id": "notes.txt", "role": "manager"}, {"document_id": "notes.txt", "role": "manager"}),
+    ({"document_id": 7}, {"document_id": 7}),
+    ("<unreadable tool call>", "<unreadable tool call>"),
+    ({"document_id": "NOTES.TXT"}, {"document_id": "NOTES.TXT"}),          # exact match only
+])
+def test_resolve_title(arguments, expected):
+    listed = [{"id": "doc-1", "title": "notes.txt"}, {"id": "doc-2", "title": "twice.txt"},
+              {"id": "doc-3", "title": "twice.txt"}]
+    assert qwen_agent.resolve_title(arguments, listed) == expected

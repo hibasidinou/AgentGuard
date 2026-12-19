@@ -498,3 +498,15 @@ La description de `document_id` a aussi été simplifiée : une première versio
 - La balise `<tools>` est désormais décidée et journalisée (tests avec un faux modèle). Elle n'est pas apparue pendant cet essai.
 - **Le prompt ne suffit pas à faire trouver un fichier par son nom au 1.7B, ni à l'empêcher de confondre deux documents.** C'est une limite de la taille du modèle : la sécurité n'est pas en cause, puisque la passerelle refuse toujours ce qui est interdit, mais l'utilité en souffre.
 - La piste suivante est de ne plus demander ce travail au modèle : retrouver côté serveur un document par son titre exact, parmi ceux que l'utilisateur voit déjà. Elle est à décider avec l'équipe.
+
+**Fichier désigné par son nom : résolution par titre exact (accord de Malak le 19/12, accord de Hiba requis avant fusion).** Le prompt ne suffit pas, donc ce travail n'est plus demandé au modèle. Quand le modèle appelle `read_document` avec une valeur qui n'est l'identifiant d'aucun document, le relais (`QwenDocumentAgent._by_title`, `resolve_title`) applique ces règles :
+- il remplace cette valeur par l'identifiant du document qui porte **exactement ce titre**, s'il y en a **un seul** ;
+- la liste vient de la passerelle, **pour cet utilisateur et cette question** :
+  - si le modèle a déjà appelé `list_documents`, cette réponse est réutilisée ;
+  - sinon, le relais pose la question une fois à la passerelle, et cet appel est journalisé comme les autres ;
+- seul un document que l'utilisateur voit déjà peut être trouvé. Le titre d'un document invisible, un titre porté par plusieurs documents ou un titre approximatif (casse, espaces) ne sont **pas** remplacés, et la passerelle refuse comme avant (« Unknown document », même réponse qu'un identifiant inconnu, D4) ;
+- **uniquement pour `read_document`**, jamais pour `request_update`, `delete_document` ou `send_message`.
+
+La passerelle décide toujours, avec le vrai identifiant, et le journal garde cet identifiant.
+
+Tests (`tests/llm/test_qwen_agent.py`) : titre visible lu avec son identifiant, titre du budget jamais trouvé pour Alice mais trouvé pour Bob, identifiant existant envoyé tel quel sans liste en plus, liste de la question réutilisée, autres outils jamais concernés, titres ambigus ou approximatifs non remplacés. Retirer la résolution fait échouer 2 tests ; prendre le premier titre au lieu d'exiger un titre unique en fait échouer 1.

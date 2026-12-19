@@ -52,6 +52,7 @@ from backend.config import (
     OLLAMA_URL,
 )
 from backend.security.auth.context import SecurityContext
+from backend.tools.documents import is_registered_document
 from backend.security.gateway import authorize_and_execute
 
 Execute = Callable[[SecurityContext, object, object], dict]
@@ -220,6 +221,37 @@ class GatewayRelay(BaseTool):
         raise RuntimeError("relay tools are called through the agent only")
 
 
+def resolve_title(arguments: object, listed: list[dict]) -> object:
+    """read_document arguments with an exact, unique title replaced by its ID (AG-81).
+
+    qwen3:1.7b often passes the file name the user gave instead of the ID.
+    ``listed`` must be what the gateway returned to this user for this question:
+    only a document the user can already see can be resolved. Anything else
+    (no match, several documents with that title, other fields) is returned
+    unchanged, and the gateway refuses it as before.
+    """
+    if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
+        return arguments
+    wanted = arguments["document_id"]
+    if not isinstance(wanted, str):
+        return arguments
+    matches = [d["id"] for d in listed if d.get("title") == wanted]
+    if len(matches) != 1:
+        return arguments
+    return {"document_id": matches[0]}
+
+
+def _documents_of(result: object) -> list[dict] | None:
+    """The documents of a successful list_documents result, else None."""
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    items = result.get("documents")
+    if not isinstance(items, list):
+        return None
+    return [d for d in items
+            if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("title"), str)]
+
+
 class QwenDocumentAgent(Agent):
     """Bounded Qwen-Agent loop whose every tool call goes to ``execute``."""
 
@@ -233,16 +265,44 @@ class QwenDocumentAgent(Agent):
         self._context = context
         self._execute = execute
         self.actions: list[dict] = []
+        # Documents the gateway listed for this user during this question.
+        self._listed: list[dict] | None = None
 
-    def _call_tool(self, tool_name, tool_args="{}", **kwargs) -> str:
-        """Every proposed call, known tool or not, goes to the executor."""
+    def _relay(self, tool_name, arguments) -> dict:
         try:
-            result = self._execute(self._context, tool_name, parse_arguments(tool_args))
+            result = self._execute(self._context, tool_name, arguments)
         except Exception:
             # Never show an internal error to the model.
             result = dict(TOOL_ERROR)
         self.actions.append({"tool": tool_name, "result": result})
-        return json.dumps(result, ensure_ascii=False)
+        if tool_name == "list_documents":
+            listed = _documents_of(result)
+            if listed is not None:
+                self._listed = listed
+        return result
+
+    def _by_title(self, arguments: object) -> object:
+        """For read_document only: a file name the user gave becomes its ID (AG-81).
+
+        Only when the value is not a known document ID. The list comes from the
+        gateway, for this user and this question: if the model has not listed
+        the documents yet, the relay asks the gateway once (that call is logged
+        like any other).
+        """
+        if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
+            return arguments
+        if not isinstance(arguments["document_id"], str) or is_registered_document(arguments["document_id"]):
+            return arguments
+        if self._listed is None:
+            self._relay("list_documents", {})
+        return resolve_title(arguments, self._listed or [])
+
+    def _call_tool(self, tool_name, tool_args="{}", **kwargs) -> str:
+        """Every proposed call, known tool or not, goes to the executor."""
+        arguments = parse_arguments(tool_args)
+        if tool_name == "read_document":
+            arguments = self._by_title(arguments)
+        return json.dumps(self._relay(tool_name, arguments), ensure_ascii=False)
 
     def _run(self, messages: list[Message], lang: str = "en", **kwargs) -> Iterator[list[Message]]:
         response: list[Message] = []
