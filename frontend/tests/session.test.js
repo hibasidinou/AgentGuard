@@ -35,6 +35,9 @@ function setup(t, override = {}) {
         ? { username: 'bob', role: 'manager' } : { username: 'alice', role: 'intern' });
       if (path === '/api/auth/logout') return noContent();
       if (path === '/api/events') return emptyEvents();
+      if (path === '/api/documents') return options.method === 'POST'
+        ? json({ id: 'doc-1', filename: JSON.parse(options.body).filename, mine: true }, 201)
+        : json({ documents: [] });
       if (path === '/api/chat' || path === '/api/simulate') return json({ ok: true });
       throw new Error('Unexpected path');
     },
@@ -163,7 +166,7 @@ test('late 401 from Bob does not sign Alice out', async t => {
 test('late Bob events ignored after account switch', async t => {
   const d = deferred(); let n = 0;
   const f = setup(t, { '/api/events': () => ++n === 1 ? d.promise : json({ events: [{ actor: 'alice' }], alerts: [] }) });
-  await f.login('bob'); const old = f.calls.at(-1); assert.equal(old.path, '/api/events'); await f.controller.logout(); await f.login('alice');
+  await f.login('bob'); const old = f.calls.find(x => x.path === '/api/events'); assert.ok(old); await f.controller.logout(); await f.login('alice');
   assert.equal(old.options.signal.aborted, true); d.resolve(json({ events: [{ actor: 'bob' }], alerts: [{ actor: 'bob' }] })); await flush();
   assert.deepEqual(f.snapshot().events, [{ actor: 'alice' }]); assert.deepEqual(f.snapshot().alerts, []);
 });
@@ -244,4 +247,71 @@ test('own view without refused uploads keeps an empty list', async t => {
   const f = setup(t, { '/api/events': () => json({ scope: 'own', events: [], alerts: [] }) });
   await f.login();
   assert.deepEqual(f.snapshot().uploadRejections, []);
+});
+
+// --- AG-41: free chat with history, documents list and upload ------------------
+
+test('chat keeps the user question and the answer in the conversation', async t => {
+  const f = setup(t, { '/api/chat': () => json({ answer: 'Here is the summary.', actions: [] }) });
+  await f.login(); await f.controller.chat('What is in my file?');
+  assert.deepEqual(f.snapshot().conversation, [
+    { role: 'user', text: 'What is in my file?' },
+    { role: 'agent', result: { answer: 'Here is the summary.', actions: [] } },
+  ]);
+  await f.controller.chat('And the next step?');
+  assert.equal(f.snapshot().conversation.length, 4);
+  f.controller.clearConversation(); assert.deepEqual(f.snapshot().conversation, []);
+});
+
+test('empty prompt is not sent', async t => {
+  const f = setup(t); await f.login(); const count = f.calls.length;
+  await f.controller.chat('   '); assert.equal(f.calls.length, count); assert.deepEqual(f.snapshot().conversation, []);
+});
+
+test('chat error is shown in the conversation without the server text', async t => {
+  const f = setup(t, { '/api/chat': () => json({ detail: 'secret detail' }, 503) });
+  await f.login(); await f.controller.chat('hello');
+  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: 'Service unavailable. Check FastAPI or local Ollama.' } });
+  assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
+});
+
+test('conversation is cleared on logout', async t => {
+  const f = setup(t); await f.login(); await f.controller.chat('hello'); assert.ok(f.snapshot().conversation.length);
+  await f.controller.logout(); assert.deepEqual(f.snapshot().conversation, []);
+});
+
+test('login loads the user documents; admin does not', async t => {
+  const docs = [{ id: 'doc-1', filename: 'notes.txt', classification: 'private', size: 5, mine: true }];
+  const f = setup(t, { '/api/documents': () => json({ documents: docs }) });
+  await f.login(); assert.deepEqual(f.snapshot().documents, docs);
+  const g = setup(t, { '/api/auth/me': () => json({ username: 'admin', role: 'admin' }) });
+  await g.login('admin'); assert.ok(!g.calls.some(x => x.path === '/api/documents'));
+});
+
+test('upload sends only file fields with the bearer, then reloads the list', async t => {
+  const f = setup(t); await f.login();
+  await f.controller.upload('notes.txt', 'private', 'hello');
+  const posts = f.calls.filter(x => x.path === '/api/documents' && x.options.method === 'POST');
+  assert.deepEqual(posts.map(x => x.body), [{ filename: 'notes.txt', classification: 'private', content: 'hello' }]);
+  assert.equal(posts[0].options.headers.Authorization, `Bearer ${aliceToken}`);
+  assert.equal(f.snapshot().uploadNotice, 'Uploaded: notes.txt');
+  assert.ok(f.calls.at(-1).path === '/api/documents' && f.calls.at(-1).options.method === 'GET');
+});
+
+for (const [status, message] of [[409, 'Upload quota reached.'], [413, 'File too large.'], [422, /File rejected/]]) {
+  test(`upload refusal ${status} shows a generic message`, async t => {
+    const f = setup(t, { '/api/documents': options => options.method === 'POST' ? json({ detail: 'raw' }, status) : json({ documents: [] }) });
+    await f.login(); await f.controller.upload('a.txt', 'private', 'x');
+    if (typeof message === 'string') assert.equal(f.snapshot().uploadNotice, message); else assert.match(f.snapshot().uploadNotice, message);
+    assert.equal(f.snapshot().uploadBusy, false);
+  });
+}
+
+test('too large or wrongly classified file is stopped before sending', async t => {
+  const f = setup(t); await f.login(); const count = f.calls.length;
+  await f.controller.upload('a.txt', 'private', 'x'.repeat(64 * 1024 + 1));
+  assert.match(f.snapshot().uploadNotice, /too large/);
+  await f.controller.upload('a.txt', 'restricted', 'x');
+  assert.equal(f.snapshot().uploadNotice, 'Choose a classification.');
+  assert.equal(f.calls.length, count);
 });
