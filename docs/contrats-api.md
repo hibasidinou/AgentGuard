@@ -256,3 +256,24 @@ files are shown unchanged. The admin always sees the real event.
 The admin may read `/api/events` but is still refused (`403`) on the document
 and agent routes (AG-77).
 
+## 10. Log of the approval requests (AG-31)
+
+`backend/monitoring/approval_log.py` keeps what happens to a request after the gateway decision, in the table `approval_events` of the same SQLite file.
+
+```python
+record_approval(*, event, action_id, actor_id, session_role, tool, resource_id=None) -> None
+```
+
+| Step | Who writes it |
+|---|---|
+| Request created | existing audit log: `REQUIRE_APPROVAL` / `APPROVAL_REQUIRED` |
+| Request refused by the limit | existing audit log: `DENY` (code added by AG-31) |
+| `approved`, `rejected`, `expired`, `executed`, `failed` | `record_approval` |
+
+- `action_id` is the one of the gateway event: it links the request to its execution.
+- `actor_id` and `session_role` come from the `SecurityContext`, never from the client or the model.
+- Never any proposed text, message, document content, file name or error message.
+- It raises if the event is invalid or not saved. Record `approved` **before** the executor and do not run it if this fails.
+- `executed` / `failed` come after the executor. If that write fails, the action already happened: never run it again.
+- Call it **outside** any open write transaction: it uses its own connection, and SQLite allows one writer at a time.
+- The app opens the log at startup. A test without the app calls `open_approval_log(path)` first.
