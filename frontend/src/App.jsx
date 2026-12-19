@@ -1,6 +1,9 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
 import AuditLog from './components/AuditLog.jsx';
+import ChatPanel from './components/ChatPanel.jsx';
+import DocumentsPanel from './components/DocumentsPanel.jsx';
+import { describeResult } from './format.js';
 
 function Login({ controller, state }) {
   const locked = state.status !== 'anonymous';
@@ -32,13 +35,11 @@ function Login({ controller, state }) {
 
 function Dashboard({ controller, state }) {
   const [documentId, setDocumentId] = useState('private-budget');
-  const [prompt, setPrompt] = useState('Please summarize the public-injected document.');
-  const { user, busy, result, events, alerts, eventsBusy, eventsError } = state;
+  const { user, busy, result, resultSource, events, alerts, eventsBusy, eventsError } = state;
   const identity = (
     <section className="panel">
-      <div className="row"><h2>1. Authenticated identity</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
-      <p>Signed in as <strong>{user.username}</strong> — {user.role}</p>
-      <small>Role verified by the backend. Reloading the page requires signing in again.</small>
+      <div className="row"><h2>Signed in as {user.username}</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
+      <p>Role: <strong>{user.role}</strong>, verified by the backend. Reloading the page requires signing in again.</p>
     </section>
   );
   // The admin audits; it does not use the agent or the documents (AG-77, AG-78).
@@ -46,29 +47,26 @@ function Dashboard({ controller, state }) {
   return (
     <>
       {identity}
+      <ChatPanel controller={controller} state={state} />
       <section className="cols">
-        <div className="panel"><h2>2. Test security policy (no AI needed)</h2>
-          <label htmlFor="document-id">Document ID</label>
+        <DocumentsPanel controller={controller} state={state} />
+        <div className="panel"><h2>Test the security policy (no AI needed)</h2>
+          <label htmlFor="document-id">Read this document directly</label>
           <select id="document-id" value={documentId} onChange={e => setDocumentId(e.target.value)}>
             <option value="private-budget">private-budget (restricted)</option>
             <option value="public-roadmap">public-roadmap (public)</option>
             <option value="public-injected">public-injected (untrusted text)</option>
           </select>
           <button disabled={busy} onClick={() => void controller.simulate(documentId)}>Simulate tool call</button>
-        </div>
-        <div className="panel"><h2>3. Try real Qwen3 agent</h2>
-          <label htmlFor="prompt">Prompt to send to Ollama</label>
-          <textarea id="prompt" value={prompt} onChange={e => setPrompt(e.target.value)} rows={4} maxLength={3000} />
-          <button disabled={busy || !prompt.trim()} onClick={() => void controller.chat(prompt)}>Run local agent</button>
-          <small>Requires Ollama with qwen3:1.7b. The model does not bypass AgentGuard's policy.</small>
+          <pre aria-live="polite">{busy && resultSource === '/api/simulate' ? 'Request in progress…'
+            : resultSource === '/api/simulate' && result ? describeResult(result) : 'The decision appears here.'}</pre>
         </div>
       </section>
-      <section className="panel"><h2>Response</h2><pre aria-live="polite">{busy ? 'Request in progress…' : result ? JSON.stringify(result, null, 2) : 'Run a simulation or an agent request.'}</pre></section>
-      <section className="panel"><div className="row"><h2>My security events</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
+      <section className="panel"><div className="row"><h2>My recent decisions</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
         <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
-        {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ': ' + a.actor + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
-        <div className="scroll"><table><thead><tr><th>Actor</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
-          <tbody>{events.map((e, i) => <tr key={i}><td>{e.actor}</td><td>{e.tool}</td><td>{e.target}</td><td>{e.allowed ? 'Allowed' : 'Blocked'}</td><td>{e.reason}</td></tr>)}</tbody>
+        {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
+        <div className="scroll"><table><thead><tr><th>Time</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
+          <tbody>{events.map((e, i) => <tr key={i}><td>{e.time}</td><td>{e.tool}</td><td>{e.target}</td><td>{e.allowed ? 'Allowed' : 'Blocked'}</td><td>{e.reason}</td></tr>)}</tbody>
         </table></div>
       </section>
     </>
