@@ -104,6 +104,12 @@ def parse_arguments(raw: object) -> object:
 # --- strict reading of the model's tool calls ---------------------------------------
 
 TOOL_CALL_START, TOOL_CALL_END = "<tool_call>", "</tool_call>"
+# qwen3:1.7b sometimes writes its call inside <tools>…</tools>, the tag of the
+# tool list in its own prompt (AG-81). That is still an attempt to call a
+# tool: it goes to the gateway like any other call, so it is decided and
+# logged instead of being shown raw to the user.
+_CALL_START = re.compile(r"<tool_call>|<tools>")
+_CALL_END = re.compile(r"</tool_call>|</tools>")
 # Sent as the arguments of a call that cannot be read: not JSON, so the
 # gateway refuses it as invalid arguments (and logs it) instead of losing it.
 UNREADABLE_ARGUMENTS = "<unreadable tool call>"
@@ -156,12 +162,12 @@ class StrictToolCallPrompt(NousFnCallPrompt):
             else:
                 head, sep, body = text.rpartition("</think>")
                 thought = head + sep
-            parts = body.split(TOOL_CALL_START)
+            parts = _CALL_START.split(body)
             visible = thought + parts[0]
             if visible.strip():
                 result.append(Message(role=ASSISTANT, content=visible, extra=message.extra))
             for part in parts[1:]:
-                name, arguments = parse_tool_call(part.split(TOOL_CALL_END, 1)[0].strip())
+                name, arguments = parse_tool_call(_CALL_END.split(part, maxsplit=1)[0].strip())
                 extra = {**(message.extra or {}), "function_id": str(call_id)}
                 call_id += 1
                 result.append(Message(role=ASSISTANT, content="", extra=extra,

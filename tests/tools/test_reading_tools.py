@@ -157,7 +157,8 @@ def test_declared_tools_match_the_contract():
 def test_read_document_is_declared_with_a_single_required_text_id():
     spec = next(s for s in TOOL_SPECS if s["function"]["name"] == "read_document")["function"]
     assert spec["parameters"]["required"] == ["document_id"]
-    assert spec["parameters"]["properties"] == {"document_id": {"type": "string"}}
+    assert set(spec["parameters"]["properties"]) == {"document_id"}
+    assert spec["parameters"]["properties"]["document_id"]["type"] == "string"
 
 
 def test_list_documents_is_declared_without_parameters():

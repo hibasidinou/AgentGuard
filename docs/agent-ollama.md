@@ -457,3 +457,23 @@ Le prompt guide le modèle ; il n'accorde rien. Les droits restent décidés par
 - Les nouveaux outils (`delete_document`, `send_message`) seront offerts au modèle une fois l'approbation (AG-31) branchée.
 - Essai de `qwen3:4b` et mesures finales d'AG-24 avec cet agent.
 - Mesures finales d'AG-24 : brancher cet agent dans le banc et relancer le passage réel.
+
+### Qualité du chat avec qwen3:1.7b (AG-81)
+
+Malak a essayé le chat du dashboard avec le vrai modèle. Déposer un fichier puis poser une question à son sujet fonctionne, mais elle a relevé trois défauts :
+
+| Défaut observé | Cause | Correction |
+|---|---|---|
+| Un refus est donné en anglais, même pour une question en français | les messages des outils sont en anglais (« Unknown document »), et le modèle les recopie | le prompt du chat demande de ne jamais recopier ces messages et de les dire dans la langue de l'utilisateur, avec un exemple en français |
+| La réponse contient `<tools>{"name": "list_documents"…}</tools>` au lieu d'un appel | le modèle reprend la balise de la liste d'outils de son propre prompt au lieu de `<tool_call>` | `<tools>` est lu comme une tentative d'appel : l'appel part à la passerelle, qui le décide et le journalise, au lieu d'être affiché tel quel. Rien n'était exécuté avant, mais la tentative n'était pas tracée |
+| Le nom du fichier est utilisé comme `document_id` | rien ne disait au modèle d'où vient l'identifiant | `document_id` est décrit au modèle comme le champ `id` renvoyé par `list_documents`, jamais le titre. Un identifiant faux reste refusé par la passerelle (« Unknown document ») |
+
+La lecture stricte ne change pas :
+- une balise `<tools>` dans le raisonnement (`<think>`) n'est pas un appel ;
+- le contenu doit être un objet JSON strict, sinon l'appel est refusé et journalisé.
+
+Les tests (`tests/llm/test_qwen_agent.py`) rejouent exactement ce qu'a écrit le modèle, à travers le vrai analyseur et le vrai client. Retirer `<tools>` de l'analyseur fait échouer deux d'entre eux.
+
+Le prompt et la description des outils ont changé : les bancs passés après AG-81 ne sont donc pas strictement comparables à ceux d'AG-24. Les résultats d'AG-24 ont été mesurés avant ces changements.
+
+`qwen3:4b` n'est pas une solution pour le chat : sur la machine de référence, il met 1,5 à 5 minutes par question (AG-80).

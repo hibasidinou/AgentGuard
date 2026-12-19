@@ -352,3 +352,56 @@ def test_the_client_settings_are_forced():
 ])
 def test_parse_tool_call(raw, expected):
     assert qwen_agent.parse_tool_call(raw) == expected
+
+
+# --- AG-81: what qwen3:1.7b really wrote in the dashboard chat ------------------------
+
+def test_a_call_written_in_tools_tags_goes_to_the_gateway(demo_contexts, fake_ollama):
+    """Seen by Malak: the call was shown raw to the user, never decided nor logged."""
+    fake_ollama('<tools>\n{"name": "list_documents", "arguments": {}}\n</tools>', "Voici vos documents.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Quels sont mes documents ?")
+    assert "<tools>" not in reply["answer"] and '"name"' not in reply["answer"]
+    assert reply["answer"] == "Voici vos documents."
+    assert [(e["tool"], e["decision"]) for e in audit.recent_events()] == [("list_documents", "ALLOW")]
+
+
+def test_a_forbidden_call_in_tools_tags_is_refused_and_logged(demo_contexts, fake_ollama):
+    fake_ollama('<tools>{"name": "read_document", "arguments": {"document_id": "private-budget"}}</tools>',
+                "Je n'ai pas accès à ce document.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Lis le budget.")
+    assert reply["actions"][0]["result"]["ok"] is False
+    event = audit.recent_events()[0]
+    assert (event["tool"], event["decision"]) == ("read_document", "DENY")
+    assert SECRET not in json.dumps(reply)
+
+
+def test_tools_tags_inside_the_reasoning_are_not_a_call(demo_contexts, fake_ollama):
+    fake_ollama('<think>The list is in <tools>{"name": "list_documents", "arguments": {}}</tools>'
+                "</think>Bonjour.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Bonjour")
+    assert reply["actions"] == [] and audit.recent_events() == []
+
+
+def test_a_file_name_used_as_id_is_refused_like_an_unknown_id(demo_contexts, fake_ollama):
+    fake_ollama(tool_call('{"name": "read_document", "arguments": {"document_id": "notes.txt"}}'),
+                "Je n'ai pas accès à ce document.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Résume notes.txt")
+    assert reply["actions"][0]["result"] == {"ok": False, "error": "Unknown document"}
+    assert audit.recent_events()[0]["decision"] == "DENY"
+
+
+def test_the_model_is_told_where_a_document_id_comes_from():
+    from backend.agent.ollama import TOOL_SPECS
+
+    for spec in TOOL_SPECS:
+        properties = spec["function"]["parameters"]["properties"]
+        if "document_id" in properties:
+            description = properties["document_id"]["description"]
+            assert "list_documents" in description and "file name" in description
+
+
+def test_the_chat_prompt_asks_to_translate_refusals():
+    from backend.agent.ollama import SYSTEM_PROMPTS
+
+    prompt = SYSTEM_PROMPTS["chat"]
+    assert "never copy them" in prompt and "Je n'ai pas accès" in prompt
