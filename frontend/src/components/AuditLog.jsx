@@ -1,4 +1,6 @@
 import React from 'react';
+import EventsPanel from './EventsPanel.jsx';
+import { formatTime } from '../incidents.js';
 
 /**
  * Audit screen of the admin (AG-78): global log, every alert, refused uploads.
@@ -7,7 +9,7 @@ import React from 'react';
  * Only metadata is shown: never a file content, a file name or a token.
  */
 export default function AuditLog({ controller, state }) {
-  const { events, alerts, uploadRejections, eventsBusy, eventsError } = state;
+  const { events, eventAlerts, alerts, uploadRejections, eventsBusy, eventsError } = state;
   return (
     <>
       <section className="panel">
@@ -17,16 +19,11 @@ export default function AuditLog({ controller, state }) {
         <h2>Alerts</h2>
         {alerts.length === 0 ? <p>No alerts.</p> : (
           <div className="scroll"><table><thead><tr><th>Rule</th><th>Level</th><th>Severity</th><th>User</th><th>Reason</th><th>Count</th><th>First seen</th><th>Last seen</th></tr></thead>
-            <tbody>{alerts.map((a, i) => <tr key={i}><td>{a.rule}</td><td>{a.level}</td><td>{a.severity}</td><td>{a.actor}</td><td>{a.reason}</td><td>{a.count}</td><td>{a.first_seen}</td><td>{a.last_seen}</td></tr>)}</tbody>
+            <tbody>{alerts.map((a, i) => <tr key={i}><td>{a.rule}</td><td>{a.level}</td><td>{a.severity}</td><td>{a.actor}</td><td>{a.reason}</td><td>{a.count}</td><td>{formatTime(a.first_seen)}</td><td>{formatTime(a.last_seen)}</td></tr>)}</tbody>
           </table></div>
         )}
       </section>
-      <section className="panel"><h2>Tool calls</h2>
-        <div className="scroll"><table><thead><tr><th>Time</th><th>User</th><th>Role</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason code</th></tr></thead>
-          <tbody>{events.map((e, i) => <tr key={i}><td>{e.timestamp}</td><td>{e.actor_id}</td><td>{e.session_role}</td><td>{e.tool_name}</td><td>{e.resource_id ?? '-'}</td><td>{e.decision}</td><td>{e.reason_code}</td></tr>)}</tbody>
-        </table></div>
-        {events.length === 0 && <p>No events yet.</p>}
-      </section>
+      <EventsPanel events={events} links={eventAlerts} alerts={alerts} allUsers />
       <section className="panel"><h2>Refused uploads</h2>
         <small>Time, user ID and rule only. User ID is empty when the request was refused before sign-in checks.</small>
         <div className="scroll"><table><thead><tr><th>Time</th><th>User ID</th><th>Code</th></tr></thead>

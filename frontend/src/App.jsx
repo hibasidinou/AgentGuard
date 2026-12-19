@@ -3,6 +3,7 @@ import { createSessionController } from './session.js';
 import AuditLog from './components/AuditLog.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import DocumentsPanel from './components/DocumentsPanel.jsx';
+import EventsPanel from './components/EventsPanel.jsx';
 import { describeResult } from './format.js';
 
 function Login({ controller, state }) {
@@ -35,7 +36,7 @@ function Login({ controller, state }) {
 
 function Dashboard({ controller, state }) {
   const [documentId, setDocumentId] = useState('private-budget');
-  const { user, busy, result, resultSource, events, alerts, eventsBusy, eventsError } = state;
+  const { user, busy, result, resultSource, events, eventAlerts, alerts, eventsBusy, eventsError } = state;
   const identity = (
     <section className="panel">
       <div className="row"><h2>Signed in as {user.username}</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
@@ -65,10 +66,8 @@ function Dashboard({ controller, state }) {
       <section className="panel"><div className="row"><h2>My recent decisions</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
         <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
         {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
-        <div className="scroll"><table><thead><tr><th>Time</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
-          <tbody>{events.map((e, i) => <tr key={i}><td>{e.time}</td><td>{e.tool}</td><td>{e.target}</td><td>{e.allowed ? 'Allowed' : 'Blocked'}</td><td>{e.reason}</td></tr>)}</tbody>
-        </table></div>
       </section>
+      <EventsPanel events={events} links={eventAlerts} alerts={alerts} />
     </>
   );
 }

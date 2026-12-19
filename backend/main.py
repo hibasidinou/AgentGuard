@@ -24,10 +24,10 @@ from backend.agent.qwen_agent import run_agent
 from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
-from backend.monitoring.alerts import compute_alerts
+from backend.monitoring.alerts import compute_alerts, link_events
 from backend.monitoring.approval_log import close_approval_log, open_approval_log
 from backend.monitoring.audit import (
-    alerts, close_storage, open_storage, recent_events, request_scope,
+    close_storage, open_storage, recent_events, request_scope,
 )
 from backend.monitoring.upload_rejections import UploadRejectionLog
 from backend.security.auth.context import SecurityContext
@@ -391,13 +391,19 @@ def events(context: AuthenticatedIdentityContext, request: Request, response: Re
             rejections = [] if log is None else log.latest(UPLOAD_REJECTIONS_IN_VIEW)
         except (sqlite3.Error, OSError):
             rejections = []
-        return {"scope": "all", "events": recent_events(), "alerts": alerts(),
+        # One snapshot for both, so every event matches the alerts shown.
+        everything = recent_events()
+        alerts = compute_alerts(everything)
+        return {"scope": "all", "events": everything, "alerts": alerts,
+                "event_alerts": link_events(everything, alerts),
                 "upload_rejections": rejections}
     own = [masked_for_user(e, context, request.app)
            for e in recent_events() if visible_to(context, e.get("actor"))]
     # Alerts come from the masked events, so a denial on someone else's file
     # gives the same alert as an unknown ID (A4, not A1).
-    return {"scope": "own", "events": own, "alerts": compute_alerts(own)}
+    alerts = compute_alerts(own)
+    return {"scope": "own", "events": own, "alerts": alerts,
+            "event_alerts": link_events(own, alerts)}
 
 
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):

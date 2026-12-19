@@ -9,7 +9,7 @@ export const MAX_CONVERSATION = 50;
 
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
-    result: null, resultSource: null, events: [], alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
+    result: null, resultSource: null, events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
     conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '' };
 }
 
@@ -134,15 +134,15 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       if (!current(version) || eventRequest !== controller) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
       if (!response.ok || !Array.isArray(response.data?.events) || !Array.isArray(response.data?.alerts)) {
-        update({ events: [], alerts: [], uploadRejections: [], eventsError: errorMessage(response.status) });
+        update({ events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsError: errorMessage(response.status) });
         return;
       }
       // Refused uploads come only in the admin's global view (AG-78).
       const rejections = Array.isArray(response.data.upload_rejections) ? response.data.upload_rejections : [];
-      update({ events: response.data.events, alerts: response.data.alerts, uploadRejections: rejections });
+      update({ events: response.data.events, eventAlerts: response.data.event_alerts ?? {}, alerts: response.data.alerts, uploadRejections: rejections });
     } catch {
       if (current(version) && eventRequest === controller) {
-        update({ events: [], alerts: [], uploadRejections: [], eventsError: networkMessage });
+        update({ events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsError: networkMessage });
       }
     } finally {
       if (current(version) && eventRequest === controller) {

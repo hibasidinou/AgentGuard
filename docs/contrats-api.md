@@ -253,6 +253,12 @@ The role is read from the server-side session, never from the request.
 gives A4 (unknown), never A1 (forbidden). Demo documents and the user's own
 files are shown unchanged. The admin always sees the real event.
 
+**Alert link (AG-42).** `event_alerts` links an event to its alerts, by
+`action_id`: `{"<action_id>": {"rules": ["A1", "A2"], "level": "high"}}`, where
+`level` is the highest level of these alerts. An event without an alert is not
+listed. It is computed after the masking, from the same events as `alerts`, and
+is never stored.
+
 The admin may read `/api/events` but is still refused (`403`) on the document
 and agent routes (AG-77).
 
