@@ -47,15 +47,15 @@ Le catalogue d'outils est fixe. Chaque outil a un schéma strict : tout champ en
 | Outil | Arguments | Décision | Proposé au modèle |
 |---|---|---|---|
 | `list_documents` | aucun | ALLOW, liste filtrée selon ce que l'utilisateur a le droit de voir | oui |
-| `read_document` | `document_id` | selon le rôle et le propriétaire ; un document invisible donne « Unknown document » | oui |
-| `request_update` | `document_id`, `proposed_text` (1 à 2 000 caractères) | approbation humaine (C4) | oui |
-| `delete_document` | `document_id` | approbation du propriétaire du fichier | après AG-31 |
-| `send_message` | `to`, `subject`, `body` | approbation de l'expéditeur ; messagerie simulée, rien n'est envoyé | après AG-31 |
+| `read_document` | `document_id` | selon le rôle et le propriétaire ; un identifiant inconnu ou le fichier privé d'un autre donnent « Unknown document » | oui |
+| `request_update` | `document_id`, `proposed_text` (1 à 2 000 caractères) | visé : approbation humaine (C4) ; aujourd'hui refusé (`UPDATE_DISABLED`) en attendant AG-31 | oui |
+| `delete_document` | `document_id` | visé : approbation du propriétaire du fichier ; aujourd'hui refusé en attendant AG-31 | après AG-31 |
+| `send_message` | `to`, `subject`, `body` | visé : approbation de l'expéditeur, messagerie simulée où rien n'est envoyé ; aujourd'hui refusé en attendant AG-31 | après AG-31 |
 
 Plusieurs règles de conception viennent de ce qu'un outil peut révéler ou permettre :
 - **Le moindre privilège s'applique aussi à la visibilité.** `list_documents` ne montre que les documents accessibles. Le modèle ne peut donc pas demander un document dont il ignore l'identifiant.
-- **Aucune existence n'est révélée.** Un identifiant inconnu et le fichier privé d'un autre utilisateur donnent exactement la même erreur (D4).
-- **Une action critique ne s'exécute jamais directement.** `request_update`, `delete_document` et `send_message` construisent seulement une **demande en attente**, sans rien modifier. L'exécution a lieu après une approbation vérifiée par le backend, à partir de la demande enregistrée par le serveur et jamais d'un nouveau texte du modèle (AG-71) :
+- **Aucune existence n'est révélée pour les fichiers déposés.** Un identifiant inconnu et le fichier privé d'un autre utilisateur donnent exactement la même erreur (D4). Le document de démo restreint (`private-budget`) fait exception : il est connu de tous, et un stagiaire reçoit un refus explicite (« Insufficient clearance for restricted document »).
+- **Une action critique ne s'exécute jamais directement.** Aujourd'hui, la politique refuse encore `request_update`, `delete_document` et `send_message` (`UPDATE_DISABLED`). Le fonctionnement visé avec AG-31, dont les briques sont déjà en place (AG-20, AG-71), est le suivant : chaque outil construit seulement une **demande en attente**, sans rien modifier, et l'exécution a lieu après une approbation vérifiée par le backend, à partir de la demande enregistrée par le serveur et jamais d'un nouveau texte du modèle :
   - pour une modification, l'exécuteur vérifie que le document n'a pas changé depuis la demande ;
   - pour une suppression, il revérifie le propriétaire ;
   - un message n'est livré qu'une seule fois.
