@@ -248,8 +248,8 @@ def test_application_modules_do_not_reference_private_executors_or_document_stor
     from pathlib import Path
 
     backend = Path(__file__).resolve().parents[2] / "backend"
-    allowed = {"security/gateway.py", "tools/documents.py"}
-    private_names = {"_read_document", "_list_documents", "DOCUMENTS"}
+    allowed = {"security/gateway.py", "tools/documents.py", "tools/messages.py"}
+    private_names = {"_read_document", "_list_documents", "_delete_document", "_send_message", "DOCUMENTS"}
     for source in backend.rglob("*.py"):
         relative = source.relative_to(backend).as_posix()
         if relative in allowed:
