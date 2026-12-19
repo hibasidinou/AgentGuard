@@ -163,7 +163,7 @@ def test_validation_registry_matches_agentguard_tool_contract():
     assert set(TOOL_NAMES) == set(_SCHEMAS)
 
 
-def test_existing_upload_is_indistinguishable_from_unknown_before_h2(demo_contexts, monkeypatch, tmp_path):
+def test_hidden_upload_matches_unknown_except_in_internal_audit(demo_contexts, monkeypatch, tmp_path):
     from backend.monitoring import audit
     from backend.security import gateway
     from backend.security.auth.users import UserStore
@@ -188,6 +188,10 @@ def test_existing_upload_is_indistinguishable_from_unknown_before_h2(demo_contex
                 args["proposed_text"] = "New text"
             results.append(gateway.authorize_and_execute(ctx, tool, args))
         assert results[0] == results[1] == {"ok": False, "error": "Unknown document"}
-    for event in audit.recent_events():
+    events = audit.recent_events()
+    assert len(events) == 4
+    assert events[-1]["reason_code"] == "INSUFFICIENT_PERMISSION"
+    assert events[-1]["resource_id"] == info.id
+    for event in events[:-1]:
         assert event["reason_code"] == "UNKNOWN_RESOURCE"
         assert event["resource_id"] is None
