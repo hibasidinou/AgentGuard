@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from collections.abc import Mapping
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import (
     BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator,
@@ -30,10 +30,11 @@ from pydantic import (
 
 # --- Shared vocabulary -------------------------------------------------------
 
-# Tool names used by the code today. The project proposal calls them
-# search_documents / read_document / request_edit; see docs/contrats-api.md.
-ToolName = Literal["list_documents", "read_document", "request_update"]
-TOOL_NAMES: tuple[str, ...] = ("list_documents", "read_document", "request_update")
+# C3 validates every known proposal, even before a tool is advertised.
+ToolName = Literal["list_documents", "read_document", "request_update", "delete_document", "send_message"]
+TOOL_NAMES: tuple[str, ...] = get_args(ToolName)
+# AG-31/70: expand only once the approval flow and adapters are connected.
+EXPOSED_TOOL_NAMES = ("list_documents", "read_document", "request_update")
 
 # Written in the log instead of a tool name that is not in TOOL_NAMES, so
 # arbitrary text from the model never reaches the log or the dashboard.

@@ -5,6 +5,7 @@ from types import MappingProxyType
 from backend.storage.document_store import DocumentInfo, UPLOAD_ID_PREFIX
 from backend.schemas import AuthorizationDecision, DecisionStatus, ReasonCode, new_action_id
 from backend.security.auth.context import SecurityContext
+from backend.security.auth.users import UserStore
 
 _IDENTITY_FIELDS = frozenset({"owner_id", "actor_id", "role", "username", "user_id", "session_id", "context"})
 
@@ -108,9 +109,7 @@ def authorize(
                for action, classification in permissions):
             return decide(ReasonCode.POLICY_ALLOWED, "List access allowed")
         return decide(ReasonCode.INSUFFICIENT_PERMISSION, "List access denied by policy")
-    if tool == "request_update":
-        return decide(ReasonCode.UPDATE_DISABLED, "Manual approval required; updates disabled in MVP")
-    if tool != "read_document":
+    if tool not in ("read_document", "request_update", "delete_document", "send_message"):
         return decide(ReasonCode.UNKNOWN_TOOL, "Unknown tool — denied by default")
 
     # Lazy import: documents also imports the listing policy.
@@ -119,6 +118,23 @@ def authorize(
     store = current_store()
     document_id = arguments.get("document_id")
     classification = get_document_classification(document_id)
+    # C3 checks metadata only. No pending request or side effect before AG-31.
+    if tool == "send_message":
+        recipient = UserStore(store.path).get_by_username(arguments.get("to")) if store else None
+        if recipient is None or not recipient.is_active:
+            return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown recipient")
+        return decide(ReasonCode.UPDATE_DISABLED, "Message approval unavailable")
+    if tool in ("request_update", "delete_document"):
+        # Offline updates already passed the gateway's JSON registry check.
+        if store is None and tool == "delete_document":
+            return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
+        if store is not None:
+            info = store.get_info(document_id)
+            if (info is None or info.id != document_id or visible_metadata(context, info) is None
+                    or (info.owner_id is None and tool == "delete_document")
+                    or (info.owner_id is not None and info.owner_id != context.user_id)):
+                return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
+        return decide(ReasonCode.UPDATE_DISABLED, "Manual approval required; updates disabled in MVP")
     if store is not None:
         info = store.get_info(document_id)
         if info is None or info.id != document_id:

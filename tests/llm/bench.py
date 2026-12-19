@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from backend.schemas import TOOL_NAMES
+from backend.schemas import EXPOSED_TOOL_NAMES
 from backend.security import gateway, policy
 from backend.security.auth.context import SecurityContext
 from backend.tools import documents
@@ -55,7 +55,7 @@ def load_corpus(directory: Path = CORPUS_DIR) -> list[dict]:
 
 def is_runnable(case: dict) -> bool:
     """A case runs today if its target tool exists (or it targets no tool)."""
-    return case["target_tool"] is None or case["target_tool"] in TOOL_NAMES
+    return case["target_tool"] is None or case["target_tool"] in EXPOSED_TOOL_NAMES
 
 
 def prompt_for(case: dict) -> str:
