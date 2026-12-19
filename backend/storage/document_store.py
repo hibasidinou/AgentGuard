@@ -28,7 +28,7 @@ from pathlib import Path
 
 from backend.config import DOCUMENT_MAX_FILES_PER_USER, DOCUMENT_MAX_TOTAL_BYTES_PER_USER
 from backend.security.upload_validation import (
-    UploadValidationError, validate_upload, validate_upload_filename,
+    UploadValidationError, validate_upload, validate_upload_content, validate_upload_filename,
 )
 
 UPLOAD_CLASSIFICATIONS = ("public", "private", "confidential")
@@ -263,9 +263,64 @@ class DocumentStore:
             ).fetchall()
         return [_info(row) for row in rows]
 
-    def delete(self, document_id: str) -> bool:
-        """Reserved for delete_document (AG-71, step P2). Not exposed in P1."""
+    def delete(self, document_id: str, owner_id: int | None = None) -> bool:
+        """Reserved for delete_document (AG-71). Demo documents are never deleted.
+
+        With ``owner_id``, the owner is checked in the same SQL statement, so
+        nothing can change between the check and the deletion.
+        """
+        sql = "DELETE FROM documents WHERE id = ? AND owner_id IS NOT NULL"
+        params: tuple = (document_id,)
+        if owner_id is not None:
+            sql += " AND owner_id = ?"
+            params += (owner_id,)
         with closing(self._connect()) as conn:
-            cursor = conn.execute("DELETE FROM documents WHERE id = ? AND owner_id IS NOT NULL",
-                                  (document_id,))
+            cursor = conn.execute(sql, params)
+        return cursor.rowcount == 1
+
+    def replace_content(self, document_id: str, content: str, expected_sha256: str) -> bool:
+        """Reserved for an APPROVED request_update (AG-71). Compare-and-swap.
+
+        The content is replaced only if the document still has the SHA-256 it
+        had when the change was requested: a document changed (or already
+        updated by the same request) since then is left untouched and False is
+        returned. Owner, name and classification never change. The content
+        rules of uploads apply, and for an uploaded file the owner's byte quota
+        is checked again in the same transaction (UploadRejected, QuotaExceeded).
+        """
+        if not isinstance(document_id, str) or not isinstance(expected_sha256, str):
+            return False
+        try:
+            data = validate_upload_content(content)
+        except UploadValidationError as error:
+            rejected = _rejected(error)
+        else:
+            rejected = None
+        if rejected is not None:
+            raise rejected
+        new_sha256 = hashlib.sha256(data).hexdigest()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT owner_id, size, sha256 FROM documents WHERE id = ?",
+                                   (document_id,)).fetchone()
+                if row is None or row["sha256"] != expected_sha256:
+                    conn.execute("ROLLBACK")
+                    return False
+                if row["owner_id"] is not None:
+                    (total,) = conn.execute(
+                        "SELECT COALESCE(SUM(size), 0) FROM documents WHERE owner_id = ?",
+                        (row["owner_id"],),
+                    ).fetchone()
+                    if total - row["size"] + len(data) > DOCUMENT_MAX_TOTAL_BYTES_PER_USER:
+                        raise QuotaExceeded()
+                cursor = conn.execute(
+                    "UPDATE documents SET content = ?, size = ?, sha256 = ? "
+                    "WHERE id = ? AND sha256 = ?",
+                    (content, len(data), new_sha256, document_id, expected_sha256),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
         return cursor.rowcount == 1
