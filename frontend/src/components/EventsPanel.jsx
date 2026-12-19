@@ -4,7 +4,7 @@ import EventsTable from './EventsTable.jsx';
 import Timeline from './Timeline.jsx';
 
 /** Filters shared by the events table and the timeline (AG-42). */
-export default function EventsPanel({ events, links, alerts, allUsers = false }) {
+export default function EventsPanel({ events, links, alerts, documents = [], allUsers = false }) {
   const [filters, setFilters] = useState(NO_FILTER);
   const linked = useMemo(() => linkAlerts(events, links), [events, links]);
   const periods = useMemo(() => buildPeriods(linked), [linked]);
@@ -23,11 +23,11 @@ export default function EventsPanel({ events, links, alerts, allUsers = false })
           <button type="button" className="secondary" onClick={() => setFilters(NO_FILTER)}>Reset</button>
           <small role="status">{shown.length} of {events.length} events</small>
         </div>
-        <EventsTable events={shown} allUsers={allUsers} />
+        <EventsTable events={shown} documents={documents} allUsers={allUsers} />
       </section>
       <section className="panel"><h2>Timeline</h2>
         <small>Activity of one user without a 30-minute break, oldest step first. The filters keep every period with a matching event and show it whole.</small>
-        <Timeline periods={filterPeriods(periods, filters)} alerts={alerts} />
+        <Timeline periods={filterPeriods(periods, filters)} alerts={alerts} documents={documents} />
       </section>
     </>
   );

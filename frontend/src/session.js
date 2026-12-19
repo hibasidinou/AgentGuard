@@ -1,6 +1,6 @@
 /** In-memory browser session. Only the server authenticates and authorizes. */
 import {
-  AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, errorMessage, expiredMessage,
+  AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, chatErrorMessage, errorMessage, expiredMessage,
   networkMessage, uploadErrorMessage, validIdentity, validLogin,
 } from './api.js';
 
@@ -162,7 +162,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       const response = await request(path, { method: 'POST', token, body, controller });
       if (!current(version)) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
-      const result = response.ok ? response.data : { error: errorMessage(response.status) };
+      const result = response.ok ? response.data : { error: (path === '/api/chat' ? chatErrorMessage : errorMessage)(response.status) };
       update({ result });
       onAnswer?.(result);
     } catch {

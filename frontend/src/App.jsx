@@ -1,10 +1,14 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
+import AlertsTable from './components/AlertsTable.jsx';
 import AuditLog from './components/AuditLog.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
+import Counters from './components/Counters.jsx';
 import DocumentsPanel from './components/DocumentsPanel.jsx';
 import EventsPanel from './components/EventsPanel.jsx';
 import { describeResult } from './format.js';
+
+const TABS = ['Chat', 'Documents', 'Security test', 'Activity'];
 
 function Login({ controller, state }) {
   const locked = state.status !== 'anonymous';
@@ -20,7 +24,7 @@ function Login({ controller, state }) {
   }
   return (
     <section className="panel">
-      <h2>1. Sign in to AgentGuard</h2>
+      <h2>Sign in to AgentGuard</h2>
       <p>Use your provisioned demo account. The server determines your role.</p>
       <form onSubmit={submit}>
         <label htmlFor="username">Username</label>
@@ -36,7 +40,8 @@ function Login({ controller, state }) {
 
 function Dashboard({ controller, state }) {
   const [documentId, setDocumentId] = useState('private-budget');
-  const { user, busy, result, resultSource, events, eventAlerts, alerts, eventsBusy, eventsError } = state;
+  const [tab, setTab] = useState(TABS[0]);
+  const { user, busy, result, resultSource, documents, events, eventAlerts, alerts, eventsBusy, eventsError } = state;
   const identity = (
     <section className="panel">
       <div className="row"><h2>Signed in as {user.username}</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
@@ -45,13 +50,17 @@ function Dashboard({ controller, state }) {
   );
   // The admin audits; it does not use the agent or the documents (AG-77, AG-78).
   if (user.role === 'admin') return <>{identity}<AuditLog controller={controller} state={state} /></>;
+  // Hidden rather than removed, so a half-written question survives a tab change.
   return (
     <>
       {identity}
-      <ChatPanel controller={controller} state={state} />
-      <section className="cols">
-        <DocumentsPanel controller={controller} state={state} />
-        <div className="panel"><h2>Test the security policy (no AI needed)</h2>
+      <nav className="tabs" aria-label="Dashboard sections">
+        {TABS.map(name => <button key={name} type="button" aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
+      </nav>
+      <div hidden={tab !== 'Chat'}><ChatPanel controller={controller} state={state} /></div>
+      <div hidden={tab !== 'Documents'}><DocumentsPanel controller={controller} state={state} /></div>
+      <div hidden={tab !== 'Security test'}>
+        <section className="panel"><h2>Test the security policy (no AI needed)</h2>
           <label htmlFor="document-id">Read this document directly</label>
           <select id="document-id" value={documentId} onChange={e => setDocumentId(e.target.value)}>
             <option value="private-budget">private-budget (restricted)</option>
@@ -61,13 +70,19 @@ function Dashboard({ controller, state }) {
           <button disabled={busy} onClick={() => void controller.simulate(documentId)}>Simulate tool call</button>
           <pre aria-live="polite">{busy && resultSource === '/api/simulate' ? 'Request in progress…'
             : resultSource === '/api/simulate' && result ? describeResult(result) : 'The decision appears here.'}</pre>
-        </div>
-      </section>
-      <section className="panel"><div className="row"><h2>My recent decisions</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
-        <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
-        {eventsError ? <p role="status">{eventsError}</p> : <p>{alerts.length ? 'Alerts: ' + alerts.map(a => a.rule + ' ' + a.reason + ' (' + a.count + ', ' + a.level + ')').join(', ') : 'No alerts.'}</p>}
-      </section>
-      <EventsPanel events={events} links={eventAlerts} alerts={alerts} />
+        </section>
+      </div>
+      <div hidden={tab !== 'Activity'}>
+        <section className="panel"><div className="row"><h2>My recent activity</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
+          <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
+          {eventsError ? <p role="status">{eventsError}</p> : <>
+            <Counters events={events} alerts={alerts} uploads={documents.filter(d => d.mine).length} uploadsLabel="My files" />
+            <h2>Alerts</h2>
+            <AlertsTable alerts={alerts} />
+          </>}
+        </section>
+        <EventsPanel events={events} links={eventAlerts} alerts={alerts} documents={documents} />
+      </div>
     </>
   );
 }
