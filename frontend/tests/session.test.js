@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { chatErrorMessage } from '../src/api.js';
 import { createSessionController } from '../src/session.js';
 
 const aliceToken = 'header.alice.signature';
@@ -121,12 +122,12 @@ for (const [path, invoke] of [['/api/chat', c => c.chat('hello')], ['/api/simula
 
 test('403 preserves session but sanitizes error', async t => {
   const f = setup(t, { '/api/chat': () => json({ detail: 'secret from error' }, 403) }); await f.login(); await f.controller.chat('hello');
-  assert.equal(f.snapshot().status, 'authenticated'); assert.deepEqual(f.snapshot().result, { error: 'Access forbidden.' });
+  assert.equal(f.snapshot().status, 'authenticated'); assert.deepEqual(f.snapshot().result, { error: 'You are not allowed to do this.' });
 });
 
 test('503 preserves session; business denial is not an authentication failure', async t => {
   const f = setup(t, { '/api/chat': () => json({}, 503), '/api/simulate': () => json({ ok: false, error: 'Insufficient clearance' }) });
-  await f.login(); await f.controller.chat('hello'); assert.equal(f.snapshot().status, 'authenticated'); assert.match(f.snapshot().result.error, /Service unavailable/);
+  await f.login(); await f.controller.chat('hello'); assert.equal(f.snapshot().status, 'authenticated'); assert.match(f.snapshot().result.error, /AI model is not answering/);
   await f.controller.simulate('private-budget'); assert.deepEqual(f.snapshot().result, { ok: false, error: 'Insufficient clearance' });
 });
 
@@ -271,7 +272,7 @@ test('empty prompt is not sent', async t => {
 test('chat error is shown in the conversation without the server text', async t => {
   const f = setup(t, { '/api/chat': () => json({ detail: 'secret detail' }, 503) });
   await f.login(); await f.controller.chat('hello');
-  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: 'Service unavailable. Check FastAPI or local Ollama.' } });
+  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: chatErrorMessage(503) } });
   assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
 });
 
