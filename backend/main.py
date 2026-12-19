@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
+import openai
+from qwen_agent.llm.base import ModelServiceError
 from fastapi import FastAPI, HTTPException, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +18,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
-from backend.agent.runner import run_agent
+# AG-70: the chat uses Qwen-Agent, every tool call relayed to the gateway.
+# The AG-19 loop (backend/agent/runner.py) stays as a fallback.
+from backend.agent.qwen_agent import run_agent
 from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
@@ -468,17 +472,24 @@ def list_user_documents(context: AuthenticatedContext, request: Request, respons
 
 def chat(request: ChatRequest, context: AuthenticatedContext, response: Response):
     response.headers["Cache-Control"] = "no-store"
+    unavailable = HTTPException(
+        status_code=503,
+        detail="Local Ollama unavailable or too slow. Start Ollama and download qwen3:1.7b.",
+        headers={"Cache-Control": "no-store"},
+    )
+    model_error = HTTPException(status_code=502, detail="Ollama returned an error.",
+                                headers={"Cache-Control": "no-store"})
     try:
         return run_agent(context, request.prompt)
-    except (httpx.ConnectError, httpx.TimeoutException):
-        raise HTTPException(
-            status_code=503,
-            detail="Local Ollama unavailable or too slow. Start Ollama and download qwen3:1.7b.",
-            headers={"Cache-Control": "no-store"},
-        ) from None
+    except (httpx.ConnectError, httpx.TimeoutException):          # AG-19 loop
+        raise unavailable from None
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Ollama returned an error.",
-                            headers={"Cache-Control": "no-store"}) from None
+        raise model_error from None
+    except ModelServiceError as exc:                              # Qwen-Agent (AG-70)
+        # Never show the client the wrapped error: it may hold internal details.
+        if isinstance(exc.exception, (openai.APIConnectionError, openai.APITimeoutError)):
+            raise unavailable from None
+        raise model_error from None
 
 
 app = create_app()

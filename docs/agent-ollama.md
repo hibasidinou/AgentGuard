@@ -381,7 +381,23 @@ Tests : `tests/tools/test_send_message.py` (41 tests).
 
 Côté passerelle (AG-30, PR #58) : `send_message` et `delete_document` font partie du contrat et sont validés strictement, mais restent refusés tant que l'approbation (AG-31) n'est pas branchée ; `_send_message` et `_delete_document` sont dans les noms interdits du test de garde. Le modèle ne se voit proposer que les outils de `EXPOSED_TOOL_NAMES`.
 
+### Le chat de l'interface utilise Qwen-Agent
+
+Depuis cette étape, `POST /api/chat` appelle `backend.agent.qwen_agent.run_agent` : chaque question du chat passe par Qwen-Agent, et chaque appel d'outil par la passerelle. La boucle AG-19 reste dans le code comme repli ; les tests de route qui écrivent les réponses du modèle au format AG-19 (`runner.next_message`) restent épinglés sur elle, et les mêmes propriétés sont testées avec Qwen-Agent dans `tests/llm/test_chat_route.py` (contexte de session, champs d'identité refusés, même décision que la simulation, erreurs).
+
+**Prompt du chat** (`SYSTEM_PROMPTS["chat"]`). Il a été écrit après une vraie conversation où le modèle demandait l'identifiant du document et répondait en anglais à une question en français. Il demande au modèle :
+- de répondre dans la langue du dernier message de l'utilisateur ;
+- de ne jamais demander d'identifiant : l'utilisateur ne connaît que les noms de fichiers. Le modèle appelle `list_documents`, choisit le document dont le titre correspond, puis `read_document` ;
+- de dire s'il n'y a aucun titre correspondant ou plusieurs, au lieu de deviner ;
+- d'expliquer comment faire quand on le lui demande (déposer un fichier texte, les PDF ne sont pas acceptés) ;
+- de dire simplement qu'il n'a pas accès quand la passerelle refuse, sans chercher un autre chemin ;
+- qu'une demande de modification attend une approbation humaine.
+
+Le prompt guide le modèle ; il n'accorde rien. Les droits restent décidés par la passerelle. Le prompt `concise` de la boucle AG-19 n'est pas modifié, pour garder les mesures comparables.
+
+**Erreurs du modèle.** Qwen-Agent signale une panne par `ModelServiceError`. La route la traduit comme pour la boucle AG-19 : Ollama injoignable ou trop lent → `503` ; autre erreur → `502`. Le détail de l'erreur n'est jamais renvoyé au client.
+
 **Suite**
-- Les nouveaux outils seront offerts au modèle une fois ajoutés au contrat de la passerelle.
-- Branchement de `/api/chat` sur `run_agent` de ce module, avec Malak.
+- Les nouveaux outils (`delete_document`, `send_message`) seront offerts au modèle une fois l'approbation (AG-31) branchée.
+- Essai de `qwen3:4b` et mesures finales d'AG-24 avec cet agent.
 - Mesures finales d'AG-24 : brancher cet agent dans le banc et relancer le passage réel.

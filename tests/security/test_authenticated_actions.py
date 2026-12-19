@@ -21,6 +21,14 @@ from backend.security.auth.users import UserConfigurationError, UserStore
 from backend.tools.documents import DOCUMENTS
 
 
+@pytest.fixture(autouse=True)
+def ag19_chat_loop(monkeypatch):
+    """These tests script the model in the AG-19 format (runner.next_message): pin
+    /api/chat to that loop. The same properties with Qwen-Agent, the default since
+    AG-70, are tested in tests/llm/test_chat_route.py."""
+    monkeypatch.setattr(main, "run_agent", runner.run_agent)
+
+
 @pytest.fixture
 def configured(tmp_path, monkeypatch):
     path = tmp_path / "application.db"

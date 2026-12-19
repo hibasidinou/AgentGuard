@@ -12,6 +12,14 @@ from backend.security.auth.users import UserStore
 from backend.simulation import PRESETS, list_presets
 
 
+@pytest.fixture(autouse=True)
+def ag19_chat_loop(monkeypatch):
+    """These tests script the model in the AG-19 format (runner.next_message): pin
+    /api/chat to that loop. The same properties with Qwen-Agent, the default since
+    AG-70, are tested in tests/llm/test_chat_route.py."""
+    monkeypatch.setattr(main, "run_agent", runner.run_agent)
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     password = secrets.token_urlsafe(24)
