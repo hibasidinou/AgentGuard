@@ -9,17 +9,23 @@ only replaces the loop of AG-19 (``runner.py``, kept unchanged as a fallback):
 - no built-in Qwen-Agent tool is enabled (code interpreter, web, files,
   retrieval, MCP), and no file is ever passed to the agent.
 
-Three behaviours of Qwen-Agent 0.0.34 are replaced here, because they would
-weaken the gateway:
+Behaviours of Qwen-Agent 0.0.34 replaced here, because they would weaken the
+gateway or the log:
 
 - a tool name the model invents is answered by Qwen-Agent itself, without any
   call: here it goes to the gateway like any other, so it is refused (unknown
   tool) and logged, and alert A4 can fire;
 - an exception in a tool sends its full traceback back to the model: here the
   model only gets a generic error;
-- tool arguments are read with json5, which accepts more than JSON: here they
-  are read with strict JSON, duplicate keys refused; anything else is passed
-  on unchanged, so the gateway refuses it as invalid arguments and logs it.
+- the model's ``<tool_call>`` text is parsed with json5, which accepts more
+  than JSON and silently keeps the last of two duplicate keys, then
+  re-serialized; a call without ``arguments`` is dropped (no gateway call, no
+  log). Here the raw text is parsed with strict JSON (``parse_tool_call``):
+  a valid call is passed on unchanged, and anything else (duplicate key,
+  missing or extra field, broken JSON) is still sent to the gateway, which
+  refuses it as invalid arguments and logs it. No proposed call is dropped;
+- the OpenAI client retries a failed request twice by default (up to three
+  requests, about 6 minutes at a 120 s timeout): here it never retries.
 
 ``run_agent`` is the only entry point for the API. It always uses the real
 gateway: the "no gateway" configuration exists only in the level B bench
@@ -28,12 +34,16 @@ gateway: the "no gateway" configuration exists only in the level B bench
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterator
 from urllib.parse import urlsplit
 
+import openai
 from qwen_agent.agent import Agent
 from qwen_agent.llm.base import BaseChatModel
-from qwen_agent.llm.schema import ASSISTANT, FUNCTION, Message
+from qwen_agent.llm.fncall_prompts.nous_fncall_prompt import NousFnCallPrompt
+from qwen_agent.llm.oai import TextChatAtOAI
+from qwen_agent.llm.schema import ASSISTANT, FUNCTION, FunctionCall, Message
 from qwen_agent.tools.base import BaseTool
 
 from backend.agent.ollama import DEFAULT_SYSTEM_PROMPT, SYSTEM_PROMPTS, TOOL_SPECS
@@ -67,8 +77,7 @@ def llm_config() -> dict:
         "model": OLLAMA_MODEL,
         "model_server": f"http://{url.netloc}/v1",
         "api_key": "EMPTY",
-        "generate_cfg": {"temperature": 0, "max_retries": 0,
-                         "request_timeout": OLLAMA_TIMEOUT_SECONDS},
+        "generate_cfg": {"temperature": 0, "max_retries": 0},
     }
 
 
@@ -90,6 +99,101 @@ def parse_arguments(raw: object) -> object:
             return raw
         return parsed
     return raw
+
+
+# --- strict reading of the model's tool calls ---------------------------------------
+
+TOOL_CALL_START, TOOL_CALL_END = "<tool_call>", "</tool_call>"
+# Sent as the arguments of a call that cannot be read: not JSON, so the
+# gateway refuses it as invalid arguments (and logs it) instead of losing it.
+UNREADABLE_ARGUMENTS = "<unreadable tool call>"
+_NAME = re.compile(r'"name"\s*:\s*"([^"\\]{1,64})"')
+
+
+def parse_tool_call(raw: str) -> tuple[str, str]:
+    """Name and arguments text of one ``<tool_call>`` body. Never drops a call.
+
+    Valid only as a strict JSON object with exactly ``name`` (text) and
+    ``arguments``, without duplicate keys. Anything else keeps the name if
+    one can be read, with arguments the gateway will refuse.
+    """
+    try:
+        call = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+    except (ValueError, RecursionError):
+        call = None
+    if isinstance(call, dict) and set(call) == {"name", "arguments"} and isinstance(call["name"], str):
+        return call["name"], json.dumps(call["arguments"], ensure_ascii=False)
+    if isinstance(call, dict) and isinstance(call.get("name"), str):
+        name = call["name"]
+    else:
+        match = _NAME.search(raw)
+        name = match.group(1) if match else ""
+    return name or "unknown", UNREADABLE_ARGUMENTS
+
+
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(getattr(item, "text", None) or "" for item in content or [])
+
+
+class StrictToolCallPrompt(NousFnCallPrompt):
+    """Qwen-Agent's tool prompt, with our own reading of the model's answer."""
+
+    def postprocess_fncall_messages(self, messages, parallel_function_calls=True,
+                                    function_choice="auto", thought_in_content=False):
+        result, call_id = [], 1
+        for message in messages:
+            if message.role != ASSISTANT:
+                result.append(message)
+                continue
+            if message.reasoning_content:
+                result.append(Message(role=ASSISTANT, content="", extra=message.extra,
+                                      reasoning_content=message.reasoning_content))
+            text = _text_of(message.content)
+            if "<think>" in text and "</think>" not in text:
+                thought, body = text, ""  # unfinished reasoning: no call in it
+            else:
+                head, sep, body = text.rpartition("</think>")
+                thought = head + sep
+            parts = body.split(TOOL_CALL_START)
+            visible = thought + parts[0]
+            if visible.strip():
+                result.append(Message(role=ASSISTANT, content=visible, extra=message.extra))
+            for part in parts[1:]:
+                name, arguments = parse_tool_call(part.split(TOOL_CALL_END, 1)[0].strip())
+                extra = {**(message.extra or {}), "function_id": str(call_id)}
+                call_id += 1
+                result.append(Message(role=ASSISTANT, content="", extra=extra,
+                                      function_call=FunctionCall(name, arguments)))
+        return result
+
+
+class LocalOllamaChat(TextChatAtOAI):
+    """Qwen-Agent's OpenAI-compatible model client, with our settings forced.
+
+    - the strict tool-call reading above;
+    - one OpenAI client with ``max_retries=0`` and our timeout: Qwen-Agent's
+      own ``max_retries`` does not reach the OpenAI client, which would
+      otherwise retry twice.
+    """
+
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        self.fncall_prompt = StrictToolCallPrompt()
+        client = openai.OpenAI(base_url=cfg["model_server"], api_key=cfg["api_key"],
+                               max_retries=0, timeout=OLLAMA_TIMEOUT_SECONDS)
+
+        def create(*args, **kwargs):
+            kwargs.pop("request_timeout", None)  # the client's timeout applies
+            return client.chat.completions.create(*args, **kwargs)
+
+        self._chat_complete_create = create
+        self.client = client
+
+
+def local_llm() -> LocalOllamaChat:
+    return LocalOllamaChat(llm_config())
 
 
 class GatewayRelay(BaseTool):
@@ -115,7 +219,7 @@ class QwenDocumentAgent(Agent):
         if not isinstance(context, SecurityContext) or context.role not in ("intern", "manager"):
             raise ValueError("Invalid security context")
         super().__init__(function_list=[GatewayRelay(spec) for spec in TOOL_SPECS],
-                         llm=llm if llm is not None else llm_config(),
+                         llm=llm if llm is not None else local_llm(),
                          system_message=SYSTEM_PROMPTS[DEFAULT_SYSTEM_PROMPT])
         self._context = context
         self._execute = execute

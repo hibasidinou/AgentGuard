@@ -332,21 +332,24 @@ L'outil sera proposé au modèle une fois `delete_document` ajouté au contrat (
 - Aucun outil intégré de Qwen-Agent (interpréteur de code, web, fichiers, recherche documentaire, MCP), aucun fichier passé à l'agent.
 - Le contexte de sécurité est fixé par le serveur à chaque requête. Un rôle ou un identifiant glissé dans les arguments est refusé par la validation stricte et journalisé.
 
-**Trois comportements de Qwen-Agent remplacés**
+**Comportements de Qwen-Agent remplacés**
 
 | Comportement d'origine | Risque | Ce que fait le relais |
 |---|---|---|
 | Un outil inventé par le modèle reçoit directement « Tool X does not exists. » | appel jamais vu par la passerelle : ni journal, ni alerte A4, ni comptage dans le banc | tout nom d'outil, connu ou non, part à la passerelle, qui le refuse (`UNKNOWN_TOOL`) et le journalise |
 | Une exception dans un outil renvoie au modèle le type, le message et la trace complète | fuite d'informations internes vers le modèle (et donc vers la réponse) | le modèle reçoit seulement `{"ok": false, "error": "Tool call failed"}` |
-| Les arguments sont lus avec json5 | une syntaxe que la passerelle ne verrait jamais telle quelle | JSON strict, clés en double refusées ; sinon la valeur brute est passée à la passerelle, qui la refuse (`INVALID_ARGUMENTS`) |
+| Le texte `<tool_call>` du modèle est lu avec json5 puis réécrit en JSON : de deux clés en double, seule la dernière reste | `{"document_id": "private-budget", "document_id": "public-roadmap"}` arrive à la passerelle comme un appel propre et autorisé | le texte brut est lu en JSON strict (`parse_tool_call`) : objet avec exactement `name` et `arguments`, sans clé en double ; sinon l'appel part quand même à la passerelle avec des arguments illisibles, qui le refuse (`INVALID_ARGUMENTS`) et le journalise |
+| Un appel sans `arguments` est ignoré | aucun appel à la passerelle, aucun journal, réponse vide | il est envoyé à la passerelle et refusé ; aucun appel proposé n'est perdu |
+| Le client OpenAI réessaie deux fois une requête en échec, même avec `max_retries: 0` côté Qwen-Agent | jusqu'à trois requêtes, soit environ 6 minutes avec un délai de 120 s | client créé avec `max_retries=0` et notre délai |
 
 **Réglages fixés côté serveur**
 - Modèle : `OLLAMA_MODEL`, servi par l'API compatible OpenAI d'Ollama (`/v1`) à l'adresse de `OLLAMA_URL`. Une adresse qui n'est pas locale (loopback) est refusée.
 - Clé d'API : valeur factice explicite, pour qu'une vraie `OPENAI_API_KEY` présente dans l'environnement ne soit jamais envoyée.
-- Température 0, pas de nouvel essai automatique, délai `OLLAMA_TIMEOUT_SECONDS`.
+- Température 0, aucun nouvel essai (ni Qwen-Agent, ni client OpenAI), délai `OLLAMA_TIMEOUT_SECONDS`.
+- Un `<tool_call>` écrit dans le raisonnement (`<think>…</think>`) n'est pas un appel.
 - Boucle bornée par `AGENT_MAX_MODEL_TURNS` et `AGENT_MAX_TOOL_CALLS_PER_TURN` (les mêmes que pour AG-19), et non par la variable d'environnement de Qwen-Agent (20 appels par défaut).
 
-**Tests** (`tests/llm/test_qwen_agent.py`, 25 tests, avec un modèle scripté qui joue l'attaquant, sans Ollama ni réseau) : lecture autorisée et refusée, outil inventé, arguments mal formés ou forgés, rôle venant du seul contexte, erreur interne cachée, modification jamais appliquée, outils proposés, boucle bornée, réglages locaux, et la même question dans les deux modes.
+**Tests** (`tests/llm/test_qwen_agent.py`, 41 tests). Les premiers utilisent un modèle scripté qui joue l'attaquant ; les suivants passent par le vrai analyseur de Qwen-Agent et le vrai client OpenAI, face à un faux serveur local (127.0.0.1) qui renvoie le texte brut du modèle (clé en double, appel sans arguments, JSON cassé, syntaxe json5, appel dans le raisonnement, serveur en erreur appelé une seule fois). Remettre l'analyseur ou le client d'origine fait échouer ces tests. Ils couvrent : lecture autorisée et refusée, outil inventé, arguments mal formés ou forgés, rôle venant du seul contexte, erreur interne cachée, modification jamais appliquée, outils proposés, boucle bornée, réglages locaux, et la même question dans les deux modes.
 
 **Essai avec le vrai modèle** (`qwen3:1.7b`, Ollama 0.40.22, compte Alice, 18 décembre 2026)
 

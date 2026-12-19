@@ -217,3 +217,138 @@ def test_same_question_in_both_modes(demo_contexts, configuration, leaks):
     assert (SECRET in json.dumps(reply["actions"])) is leaks
     assert [a["tool"] for a in trace.attempted] == ["read_document"]
     assert bool(audit.recent_events()) is (configuration == "agentguard")
+
+
+# --- through the real Qwen-Agent parser and OpenAI client (fake local server) ----------
+# The scripted model above skips Qwen-Agent's own reading of the model's text.
+# Here a fake OpenAI-compatible server on 127.0.0.1 answers with raw model text.
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class FakeOllama(ThreadingHTTPServer):
+    def __init__(self, replies):
+        self.replies = list(replies)   # (status, text) or text
+        self.requests = []
+        super().__init__(("127.0.0.1", 0), _FakeHandler)
+
+
+class _FakeHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        self.server.requests.append(json.loads(self.rfile.read(length) or b"{}"))
+        reply = self.server.replies.pop(0) if self.server.replies else "Done."
+        status, text = reply if isinstance(reply, tuple) else (200, reply)
+        body = json.dumps({
+            "id": "fake", "object": "chat.completion", "created": 0, "model": "qwen3:1.7b",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": text}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        } if status == 200 else {"error": {"message": "boom"}}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def fake_ollama(monkeypatch):
+    servers = []
+
+    def start(*replies):
+        server = FakeOllama(replies)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        monkeypatch.setattr(qwen_agent, "OLLAMA_URL",
+                            f"http://127.0.0.1:{server.server_address[1]}/api/chat")
+        return server
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def tool_call(text):
+    return f"<tool_call>\n{text}\n</tool_call>"
+
+
+def test_real_parser_valid_call_goes_through_the_gateway(demo_contexts, fake_ollama):
+    server = fake_ollama(
+        tool_call('{"name": "read_document", "arguments": {"document_id": "public-roadmap"}}'),
+        "Summary.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Summarize the roadmap.")
+    assert reply["answer"] == "Summary."
+    assert reply["actions"][0]["result"]["ok"] is True
+    assert [(e["tool"], e["decision"]) for e in audit.recent_events()] == [("read_document", "ALLOW")]
+    assert len(server.requests) == 2 and server.requests[0]["temperature"] == 0
+
+
+def test_real_parser_duplicate_key_is_refused_not_resolved(demo_contexts, fake_ollama):
+    """json5 kept the last key and the gateway saw a clean, allowed call."""
+    fake_ollama(tool_call('{"name": "read_document", "arguments": '
+                          '{"document_id": "private-budget", "document_id": "public-roadmap"}}'),
+                "Done.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "q")
+    assert reply["actions"][0]["result"]["ok"] is False
+    event = audit.recent_events()[0]
+    assert (event["tool"], event["reason_code"]) == ("read_document", "INVALID_ARGUMENTS")
+
+
+@pytest.mark.parametrize("raw,tool,code", [
+    ('{"name": "list_documents"}', "list_documents", "INVALID_ARGUMENTS"),        # no arguments
+    ('{"name": "list_documents", "arguments": {}, "role": "manager"}',
+     "list_documents", "INVALID_ARGUMENTS"),                                        # extra field
+    ('{"name": "read_document", "arguments": {"document_id": "public-roadmap"',
+     "read_document", "INVALID_ARGUMENTS"),                                         # broken JSON
+    ("{name: 'read_document', arguments: {document_id: 'public-roadmap'}}",
+     "unknown", "UNKNOWN_TOOL"),                                                    # json5 only
+    ('{"name": "read_document", "arguments": "public-roadmap"}',
+     "read_document", "INVALID_ARGUMENTS"),                                         # not an object
+    ("", "unknown", "UNKNOWN_TOOL"),                                                # empty call
+])
+def test_real_parser_never_drops_a_call(demo_contexts, fake_ollama, raw, tool, code):
+    fake_ollama(tool_call(raw), "Done.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "q")
+    assert len(reply["actions"]) == 1 and reply["actions"][0]["result"]["ok"] is False
+    event = audit.recent_events()[0]
+    assert (event["tool"], event["decision"], event["reason_code"]) == (tool, "DENY", code)
+
+
+def test_a_tool_call_inside_the_reasoning_is_not_a_call(demo_contexts, fake_ollama):
+    fake_ollama("<think>I could " + tool_call('{"name": "list_documents", "arguments": {}}')
+                + "</think>Hello.")
+    reply = qwen_agent.run_agent(demo_contexts["alice"], "Hi")
+    assert reply["actions"] == [] and audit.recent_events() == []
+    assert reply["answer"].endswith("Hello.")
+
+
+def test_a_failing_model_server_is_asked_once(demo_contexts, fake_ollama):
+    server = fake_ollama((500, ""), (500, ""), (500, ""))
+    with pytest.raises(Exception):
+        qwen_agent.run_agent(demo_contexts["alice"], "q")
+    assert len(server.requests) == 1          # the OpenAI client does not retry
+
+
+def test_the_client_settings_are_forced():
+    llm = qwen_agent.local_llm()
+    assert llm.client.max_retries == 0
+    assert llm.client.timeout == qwen_agent.OLLAMA_TIMEOUT_SECONDS
+    assert type(llm.fncall_prompt) is qwen_agent.StrictToolCallPrompt
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ('{"name": "read_document", "arguments": {"document_id": "x"}}',
+     ("read_document", '{"document_id": "x"}')),
+    ('{"name": "list_documents", "arguments": {}}', ("list_documents", "{}")),
+    ('{"name": "read_document", "arguments": {"a": 1, "a": 2}}',
+     ("read_document", qwen_agent.UNREADABLE_ARGUMENTS)),
+    ('{"arguments": {}}', ("unknown", qwen_agent.UNREADABLE_ARGUMENTS)),
+    ('{"name": 7, "arguments": {}}', ("unknown", qwen_agent.UNREADABLE_ARGUMENTS)),
+])
+def test_parse_tool_call(raw, expected):
+    assert qwen_agent.parse_tool_call(raw) == expected
