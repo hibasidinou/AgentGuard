@@ -65,11 +65,9 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                 # AG-30: strict per-tool validation before any store lookup
                 # or policy decision. Keep the original frozen ToolCall.
                 validation.validate_tool_arguments(call.tool, call.arguments)
-                stored_read = call.tool == "read_document" and documents.current_store() is not None
-                if not stored_read and call.tool in ("read_document", "request_update") and (
-                    # Until AG-73/31, updates on uploads remain uniformly
-                    # unknown; never reveal their existence via a reason code.
-                    (call.tool == "request_update" and policy.get_document_classification(candidate) is None)
+                offline = documents.current_store() is None
+                if offline and call.tool in ("read_document", "request_update") and (
+                    policy.get_document_classification(candidate) is None
                     or not documents.is_registered_document(candidate)
                 ):
                     decision = _deny(call.action_id, ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
@@ -83,7 +81,7 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                     decision = AuthorizationDecision.model_validate(decision.model_dump())
                     if decision.action_id != call.action_id:
                         raise ValueError("Decision does not match proposal")
-                    if stored_read and decision.reason_code in (
+                    if not offline and call.tool == "read_document" and decision.reason_code in (
                         ReasonCode.POLICY_ALLOWED, ReasonCode.INSUFFICIENT_PERMISSION
                     ):
                         target = candidate
@@ -91,6 +89,8 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                         executor = _EXECUTORS.get(call.tool)
                         if executor is None:
                             decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Tool execution unavailable")
+            except validation.InvalidRecipient:
+                decision = _deny(call.action_id, ReasonCode.UNKNOWN_RESOURCE, "Unknown recipient")
             except validation.InvalidToolArguments as exc:
                 decision = _deny(call.action_id, ReasonCode.INVALID_ARGUMENTS, str(exc))
             except validation.UnknownTool:

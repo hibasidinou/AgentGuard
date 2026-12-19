@@ -1,8 +1,7 @@
 """AG-71 (M6): delete_document builds a pending deletion; only the approved one deletes.
 
 Covers the tool side. The approval itself (who approves, verified by the
-backend) is AG-31; until the contract lists delete_document, the gateway
-refuses it as an unknown tool.
+backend) is AG-31; the gateway recognizes deletion but has no direct executor.
 """
 import dataclasses
 import secrets
@@ -176,10 +175,10 @@ def test_executor_without_store_fails_closed(setup):
 
 # --- today, through the gateway: refused, nothing deleted -----------------------------------
 
-def test_gateway_refuses_delete_document_until_the_contract_lists_it(setup, monkeypatch):
+def test_gateway_never_dispatches_deletion_directly(setup, monkeypatch):
     store, contexts, files = setup
     monkeypatch.setattr(gateway, "record", Mock())
-    assert "delete_document" not in TOOL_NAMES
+    assert "delete_document" in TOOL_NAMES
     assert "delete_document" not in gateway._EXECUTORS
     result = gateway.authorize_and_execute(contexts["alice"], "delete_document",
                                            {"document_id": files["alice_private"]})
