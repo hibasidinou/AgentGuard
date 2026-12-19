@@ -147,6 +147,7 @@ def _delete_document(pending) -> dict:
     from new model text. Ownership is checked again at execution time, so a
     file that changed hands or disappeared since the approval is not deleted.
     Demo documents can never be deleted (the store refuses them too).
+    Never raises: a storage failure deletes nothing and is reported as such.
     """
     from backend.tools.deletions import PendingDeletion
 
@@ -154,10 +155,14 @@ def _delete_document(pending) -> dict:
         return {"ok": False, "error": "Invalid deletion request"}
     if _STORE is None:
         return {"ok": False, "error": "Document storage unavailable"}
-    if not is_upload_owned_by(pending.document_id, pending.requester_user_id):
-        return {"ok": False, "error": "Unknown document"}
-    # The owner is checked again inside the DELETE statement itself.
-    if not _STORE.delete(pending.document_id, owner_id=pending.requester_user_id):
+    try:
+        if not is_upload_owned_by(pending.document_id, pending.requester_user_id):
+            return {"ok": False, "error": "Unknown document"}
+        # The owner is checked again inside the DELETE statement itself.
+        deleted = _STORE.delete(pending.document_id, owner_id=pending.requester_user_id)
+    except sqlite3.Error:
+        return {"ok": False, "error": "Document storage unavailable"}
+    if not deleted:
         return {"ok": False, "error": "Unknown document"}
     return {"ok": True, "document_id": pending.document_id, "status": "deleted"}
 
@@ -173,8 +178,10 @@ def _update_document(pending) -> dict:
     * the recorded text must still match its recorded SHA-256 (a stored row
       altered after the approval is refused);
     * the change is applied only if the document still has the SHA-256 it had
-      when the change was requested (``base_sha256``). A document changed in
-      the meantime, or the same request run twice, changes nothing;
+      when the change was requested (``base_sha256``): a concurrent change is
+      never overwritten. This is NOT a replay protection on its own (a document
+      that went back to its old content would accept the same request again):
+      executing a request at most once is the approval flow's job (AG-31);
     * the content rules and, for an uploaded file, the owner's quota apply.
     """
     from backend.storage.document_store import QuotaExceeded, UploadRejected

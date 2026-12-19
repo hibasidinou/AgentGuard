@@ -241,3 +241,20 @@ def test_delete_executor_passes_the_owner_to_the_store(setup, monkeypatch):
     call = ToolCall(tool="delete_document", arguments={"document_id": files["alice_private"]})
     assert documents._delete_document(build_pending_deletion(contexts["alice"], call))["ok"] is True
     assert seen == [ids["alice"]]
+
+
+@pytest.mark.parametrize("broken_method", ["delete", "get_info"])
+def test_delete_executor_storage_error_fails_closed(setup, monkeypatch, broken_method):
+    store, contexts, files, _ = setup
+    from backend.tools.deletions import build_pending_deletion
+
+    call = ToolCall(tool="delete_document", arguments={"document_id": files["alice_private"]})
+    pending = build_pending_deletion(contexts["alice"], call)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, broken_method, broken)
+    assert documents._delete_document(pending) == {"ok": False, "error": "Document storage unavailable"}
+    monkeypatch.undo()
+    assert store.get_info(files["alice_private"]) is not None
