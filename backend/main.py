@@ -25,6 +25,7 @@ from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
 from backend.monitoring.alerts import compute_alerts, link_events
+from backend.monitoring.approval_log import close_approval_log, open_approval_log
 from backend.monitoring.audit import (
     close_storage, open_storage, recent_events, request_scope,
 )
@@ -216,6 +217,8 @@ async def lifespan(app: FastAPI):
         # AG-72: refused uploads, in their own table of the same file.
         rejections = UploadRejectionLog(database_path())
         rejections.initialize()
+        # AG-31: steps of the approval requests, in their own table too.
+        open_approval_log(database_path())
     except (sqlite3.Error, OSError, ValueError):
         close_storage()
         raise RuntimeError("Document storage initialization failed") from None
@@ -228,6 +231,7 @@ async def lifespan(app: FastAPI):
     finally:
         # A stopped app never leaves the tools pointing at its database.
         tools_documents.use_store(None)
+        close_approval_log()
         close_storage()
         del app.state.upload_rejections
         del app.state.documents
