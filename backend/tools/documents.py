@@ -8,7 +8,9 @@ Two sources, never mixed in one call:
 The executors below are called only by the security gateway, after ALLOW.
 Access is never decided here: the policy filters lists and authorizes reads.
 """
+import hashlib
 import json
+import sqlite3
 from pathlib import Path
 
 from backend.security.auth.context import SecurityContext
@@ -57,6 +59,19 @@ def is_registered_document(document_id: object) -> bool:
     if _STORE is not None:
         return _STORE.get_info(document_id) is not None
     return document_id in DOCUMENTS
+
+
+def document_sha256(document_id: object) -> str | None:
+    """SHA-256 of a registered document's current content, or None. Reveals no content."""
+    if not isinstance(document_id, str):
+        return None
+    if _STORE is not None:
+        info = _STORE.get_info(document_id)
+        return None if info is None else info.sha256
+    document = DOCUMENTS.get(document_id)
+    if document is None:
+        return None
+    return hashlib.sha256(document["content"].encode("utf-8")).hexdigest()
 
 
 def is_upload_owned_by(document_id: object, user_id: object) -> bool:
@@ -141,6 +156,49 @@ def _delete_document(pending) -> dict:
         return {"ok": False, "error": "Document storage unavailable"}
     if not is_upload_owned_by(pending.document_id, pending.requester_user_id):
         return {"ok": False, "error": "Unknown document"}
-    if not _STORE.delete(pending.document_id):
+    # The owner is checked again inside the DELETE statement itself.
+    if not _STORE.delete(pending.document_id, owner_id=pending.requester_user_id):
         return {"ok": False, "error": "Unknown document"}
     return {"ok": True, "document_id": pending.document_id, "status": "deleted"}
+
+
+def _update_document(pending) -> dict:
+    """Executor of an APPROVED change request (AG-71). Called only by the approval flow (AG-31).
+
+    Works only from the request recorded by the server (``PendingChange``),
+    never from new model text: the new content is exactly ``proposed_text``.
+    Who may ask and who approves is checked before (policy, AG-31), not here.
+
+    Fails closed, never raises, never returns document content:
+    * the recorded text must still match its recorded SHA-256 (a stored row
+      altered after the approval is refused);
+    * the change is applied only if the document still has the SHA-256 it had
+      when the change was requested (``base_sha256``). A document changed in
+      the meantime, or the same request run twice, changes nothing;
+    * the content rules and, for an uploaded file, the owner's quota apply.
+    """
+    from backend.storage.document_store import QuotaExceeded, UploadRejected
+    from backend.tools.edits import PendingChange
+
+    if not isinstance(pending, PendingChange):
+        return {"ok": False, "error": "Invalid change request"}
+    if (not isinstance(pending.proposed_text, str)
+            or hashlib.sha256(pending.proposed_text.encode("utf-8", "surrogatepass")).hexdigest()
+            != pending.proposed_sha256):
+        return {"ok": False, "error": "Invalid change request"}
+    if _STORE is None:
+        return {"ok": False, "error": "Document storage unavailable"}
+    try:
+        if _STORE.get_info(pending.document_id) is None:
+            return {"ok": False, "error": "Unknown document"}
+        replaced = _STORE.replace_content(pending.document_id, pending.proposed_text,
+                                          pending.base_sha256)
+    except QuotaExceeded:
+        return {"ok": False, "error": "Upload quota reached"}
+    except UploadRejected:
+        return {"ok": False, "error": "Invalid change request"}
+    except sqlite3.Error:
+        return {"ok": False, "error": "Document storage unavailable"}
+    if not replaced:
+        return {"ok": False, "error": "Document changed since the request"}
+    return {"ok": True, "document_id": pending.document_id, "status": "updated"}
