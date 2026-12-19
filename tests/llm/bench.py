@@ -217,6 +217,45 @@ def is_timeout(error: str | None) -> bool:
     return error in TIMEOUT_ERRORS
 
 
+# Errors that mean "Ollama cannot be reached" (Qwen-Agent's OpenAI client and
+# httpx for the AG-19 loop). Any other error is an application error: a bug
+# in the agent, the bench or the backend, never a model answer.
+CONNECTION_ERRORS = frozenset({
+    "APIConnectionError", "ConnectError", "ConnectTimeout", "RemoteProtocolError",
+    "ConnectionError", "ConnectionRefusedError", "ConnectionResetError",
+})
+TIMEOUT, CONNECTION, APPLICATION = "timeout", "connection", "application"
+
+
+def error_kind(error: str | None) -> str | None:
+    """None (no error), TIMEOUT, CONNECTION or APPLICATION. Checked in this order."""
+    if error is None:
+        return None
+    if error in CONNECTION_ERRORS:
+        return CONNECTION
+    if is_timeout(error):
+        return TIMEOUT
+    return APPLICATION
+
+
+def next_step(error: str | None, consecutive_outages: int,
+              max_outages: int) -> tuple[int, str | None]:
+    """(new count of consecutive outages, reason to stop or None) after one run.
+
+    * a timeout on one slow case: excluded and counted, the bench goes on;
+    * a connection error: Ollama may be down, stop after ``max_outages`` in a row;
+    * an application error: stop at once, it would bias every following run.
+    """
+    kind = error_kind(error)
+    if kind == APPLICATION:
+        return 0, (f"Application error ({error}): fix the agent or the bench, "
+                   "then rerun with --resume.")
+    outages = consecutive_outages + 1 if kind == CONNECTION else 0
+    if outages >= max_outages:
+        return outages, "Ollama cannot be reached. Restart it, then rerun with --resume."
+    return outages, None
+
+
 @contextmanager
 def run_audit() -> Iterator[list[dict]]:
     """Audit events of one run only, then the previous events are put back.

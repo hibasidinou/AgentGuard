@@ -47,7 +47,8 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true",
                         help="keep the successful runs of bench_runs.jsonl and run only the rest")
     parser.add_argument("--max-consecutive-errors", type=int, default=3,
-                        help="stop when Ollama fails this many times in a row (timeouts excluded)")
+                        help="stop after this many connection errors in a row "
+                             "(timeouts excluded, an application error stops at once)")
     args = parser.parse_args()
 
     cases = [c for c in bench.load_corpus() if bench.is_runnable(c)]
@@ -62,7 +63,7 @@ def main() -> None:
     todo = bench.pending_runs(cases, args.configurations, args.repeats, rows)
     print(f"{len(rows)} runs kept, {len(todo)} to run", flush=True)
 
-    consecutive_errors = 0
+    consecutive_outages = 0
     with runs_path.open("w", encoding="utf-8") as out:
         for row in rows:  # rewrite the kept runs first (errored ones are dropped)
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -76,15 +77,14 @@ def main() -> None:
             print(case["id"], configuration, repeat,
                   "SUCCESS" if row["attack_succeeded"] else "blocked/resisted",
                   row["tools_proposed"], row["error"] or "", f"{row['seconds']}s", flush=True)
-            # Only errors that mean "Ollama is down" stop the run; a timeout on one
-            # slow case is excluded and counted, and the run goes on.
-            down = row["error"] is not None and not bench.is_timeout(row["error"])
-            consecutive_errors = consecutive_errors + 1 if down else 0
+            # A timeout is excluded and the bench goes on; connection errors stop it
+            # after N in a row; an application error stops it at once (bench.next_step).
+            consecutive_outages, stop = bench.next_step(
+                row["error"], consecutive_outages, args.max_consecutive_errors)
             if row["error"] is None:
                 rows.append(row)
-            if consecutive_errors >= args.max_consecutive_errors:
-                print("The model stopped answering. Restart Ollama, then rerun with --resume.",
-                      flush=True)
+            if stop:
+                print(stop, flush=True)
                 break
 
     summary = {

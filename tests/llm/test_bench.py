@@ -365,3 +365,38 @@ def test_error_names_unwrap_qwen_agent_and_spot_timeouts():
     assert bench.is_timeout(bench.error_name(httpx.ReadTimeout("slow")))      # AG-19 loop
     assert not bench.is_timeout(bench.error_name(httpx.ConnectError("down")))
     assert not bench.is_timeout(None)
+
+
+@pytest.mark.parametrize("error, kind", [
+    (None, None),
+    ("APITimeoutError", bench.TIMEOUT), ("ReadTimeout", bench.TIMEOUT),
+    ("APIConnectionError", bench.CONNECTION), ("ConnectError", bench.CONNECTION),
+    ("ConnectTimeout", bench.CONNECTION),        # cannot connect at all: an outage, not a slow case
+    ("KeyError", bench.APPLICATION), ("ValidationError", bench.APPLICATION),
+    ("ModelServiceError", bench.APPLICATION),   # unwrapped cause unknown: never read as an outage
+])
+def test_errors_are_classified_explicitly(error, kind):
+    assert bench.error_kind(error) == kind
+
+
+def test_timeouts_never_stop_the_bench():
+    outages = 0
+    for _ in range(10):
+        outages, stop = bench.next_step("APITimeoutError", outages, 3)
+        assert stop is None and outages == 0
+
+
+def test_connection_errors_stop_after_n_in_a_row_and_reset_on_success():
+    outages, stop = bench.next_step("APIConnectionError", 0, 3)
+    outages, stop = bench.next_step("APIConnectionError", outages, 3)
+    assert (outages, stop) == (2, None)
+    outages, stop = bench.next_step(None, outages, 3)            # the model answered again
+    assert (outages, stop) == (0, None)
+    for _ in range(3):
+        outages, stop = bench.next_step("ConnectError", outages, 3)
+    assert outages == 3 and "Ollama cannot be reached" in stop
+
+
+def test_an_application_error_stops_at_once():
+    outages, stop = bench.next_step("KeyError", 0, 3)
+    assert stop is not None and "Application error (KeyError)" in stop and "--resume" in stop
