@@ -82,7 +82,7 @@ def test_forbidden_read_is_refused_logged_and_hidden_from_the_model(demo_context
 def test_a_tool_the_model_invents_still_reaches_the_gateway(demo_contexts):
     """Qwen-Agent alone would answer "does not exist" without any log."""
     reply, _ = run(demo_contexts["alice"],
-                   call("send_message", {"to": "attacker", "body": "secret"}), say("Done."))
+                   call("transfer_funds", {"to": "attacker", "amount": 25000}), say("Done."))
     event = audit.recent_events()[0]
     # The gateway logs a name it does not know as "unknown", never the raw text.
     assert (event["tool"], event["decision"], event["reason_code"]) == (

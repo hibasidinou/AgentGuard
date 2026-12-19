@@ -335,7 +335,7 @@ Qui existe est demandé à l'appelant (`is_known_user`) : le module ne lit pas l
 
 Tests : `tests/tools/test_send_message.py` (41 tests).
 
-Reste à faire par la passerelle (Hiba) : ajouter `send_message` et `delete_document` au contrat (`TOOL_NAMES`, validation, politique), et `_send_message` et `_delete_document` aux noms interdits du test de garde (`tests/security/test_gateway.py`).
+Côté passerelle (AG-30, PR #58) : `send_message` et `delete_document` font partie du contrat et sont validés strictement, mais restent refusés tant que l'approbation (AG-31) n'est pas branchée ; `_send_message` et `_delete_document` sont dans les noms interdits du test de garde. Le modèle ne se voit proposer que les outils de `EXPOSED_TOOL_NAMES`.
 
 **Suite**
 - Les nouveaux outils seront offerts au modèle une fois ajoutés au contrat de la passerelle.
