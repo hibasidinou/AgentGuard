@@ -32,7 +32,7 @@ from backend.security.auth.http import (
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
-from backend.security.policy import get_document_classification, visible_document_classification
+from backend.security.policy import get_document_classification, visible_metadata
 from backend.simulation import list_presets, run_preset
 from backend.storage.document_store import (
     UPLOAD_ID_PREFIX, DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
@@ -453,14 +453,7 @@ def upload_document(upload: UploadRequest, context: AuthenticatedContext,
 
 
 def can_see_document(context: SecurityContext, info: DocumentInfo) -> bool:
-    """Who may see a document in the list (P1 rules, before H2 moves them to the policy).
-
-    Demo documents: the existing AG-26 role matrix. Uploads: the owner, or
-    everyone if public. Private and confidential files of others never appear.
-    """
-    if info.owner_id is None:
-        return visible_document_classification(context, info.id) is not None
-    return info.owner_id == context.user_id or info.classification == "public"
+    return visible_metadata(context, info) is not None
 
 
 def list_user_documents(context: AuthenticatedContext, request: Request, response: Response):

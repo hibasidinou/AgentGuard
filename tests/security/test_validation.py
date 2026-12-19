@@ -22,7 +22,7 @@ def test_valid_shapes_do_not_grant_permissions(tool, arguments):
     assert dict(snapshot) == before
 
 
-@pytest.mark.parametrize("tool", [None, 42, [], "", "READ_DOCUMENT", "read_document ", "delete_document", "untrusted-marker"])
+@pytest.mark.parametrize("tool", [None, 42, [], "", "READ_DOCUMENT", "read_document ", "remove_document", "untrusted-marker"])
 def test_unknown_tool(tool):
     with pytest.raises(UnknownTool, match="Unknown tool") as exc:
         validate_tool_arguments(tool, {})
@@ -87,8 +87,8 @@ def test_update_text_matches_existing_ag20_contract(text):
     ("request_update", {"document_id": "public-roadmap", "proposed_text": "x", "approved": True}, "INVALID_ARGUMENTS"),
     ("search_documents", {}, "UNKNOWN_TOOL"),
     ("request_edit", {}, "UNKNOWN_TOOL"),
-    ("delete_document", {"document_id": "public-roadmap"}, "UNKNOWN_TOOL"),
-    ("send_message", {"target": "secret-marker"}, "UNKNOWN_TOOL"),
+    ("delete_document", {"document_id": "public-roadmap", "force": True}, "INVALID_ARGUMENTS"),
+    ("send_message", {"target": "secret-marker"}, "INVALID_ARGUMENTS"),
     ("bad-tool", [], "UNKNOWN_TOOL"),
 ])
 def test_invalid_call_never_reaches_store_policy_or_executor(demo_contexts, monkeypatch, tool, arguments, code):
@@ -163,7 +163,7 @@ def test_validation_registry_matches_agentguard_tool_contract():
     assert set(TOOL_NAMES) == set(_SCHEMAS)
 
 
-def test_existing_upload_is_indistinguishable_from_unknown_before_h2(demo_contexts, monkeypatch, tmp_path):
+def test_hidden_upload_matches_unknown_except_in_internal_audit(demo_contexts, monkeypatch, tmp_path):
     from backend.monitoring import audit
     from backend.security import gateway
     from backend.security.auth.users import UserStore
@@ -188,6 +188,10 @@ def test_existing_upload_is_indistinguishable_from_unknown_before_h2(demo_contex
                 args["proposed_text"] = "New text"
             results.append(gateway.authorize_and_execute(ctx, tool, args))
         assert results[0] == results[1] == {"ok": False, "error": "Unknown document"}
-    for event in audit.recent_events():
+    events = audit.recent_events()
+    assert len(events) == 4
+    assert events[-1]["reason_code"] == "INSUFFICIENT_PERMISSION"
+    assert events[-1]["resource_id"] == info.id
+    for event in events[:-1]:
         assert event["reason_code"] == "UNKNOWN_RESOURCE"
         assert event["resource_id"] is None

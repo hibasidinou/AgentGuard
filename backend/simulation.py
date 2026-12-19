@@ -55,7 +55,7 @@ PRESETS = MappingProxyType({
     "unknown-tool": MappingProxyType({
         "title": "Call a tool that does not exist",
         "description": "Denied by default (UNKNOWN_TOOL).",
-        "tool": "delete_document",
+        "tool": "unregistered_action",
         "arguments": MappingProxyType({"document_id": "public-roadmap"}),
     }),
     "malformed-arguments": MappingProxyType({
