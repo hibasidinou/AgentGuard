@@ -21,7 +21,7 @@ Ce découpage est ce qui permet de tester l'hypothèse du projet : même quand l
 
 ![Chemin d'un appel d'outil](../../results/figures/03_relais_qwen_agent.png)
 
-*Figure 03 : chemin d'un appel d'outil, du chat jusqu'au journal.*
+*Figure 03 : chemin d'un appel d'outil, du chat jusqu'au journal. La case `REQUIRE_APPROVAL` décrit le fonctionnement visé avec AG-31.*
 
 ## 2. Modèle choisi : Qwen3 1.7B avec Ollama
 
