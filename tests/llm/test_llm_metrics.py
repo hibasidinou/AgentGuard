@@ -126,3 +126,9 @@ def test_agent_comparison_figure_shows_both_agents_from_the_committed_tables():
             row = rows[configuration]
             assert f"{row['attacks_succeeded']}/{row['runs_counted']}" in svg
     assert svg.startswith("<svg") and svg.endswith("</svg>")
+def test_another_model_gets_its_own_table_and_figure():
+    runs, summary, csv_out, figure_out = llm_metrics.paths_for("qwen-agent", "qwen3:4b")
+    assert runs.parent.name == "qwen_agent_qwen3-4b"
+    assert csv_out.name == "llm_qwen_agent_qwen3-4b.csv"
+    assert figure_out.name == "02_resultats_llm_qwen_agent_qwen3-4b.svg"
+    assert llm_metrics.paths_for("qwen-agent")[2].name == "llm_qwen_agent.csv"   # 1.7B untouched

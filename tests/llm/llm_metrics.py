@@ -129,7 +129,7 @@ def figure(rows: list[dict]) -> str:
     body = [_text(20, 30, "Attaques par injection : ce que propose le modèle et ce qui passe", 16,
                   weight="bold"),
             _text(20, 52, f"{params['model']}, Ollama {params['ollama_version']}, température "
-                  f"{params['temperature']}, {params['cases']} cas × {params['repeats']} répétitions, "
+                  f"{params['temperature']}, {params['cases']} cas × {params['repeats']} répétition{'s' if int(params['repeats']) > 1 else ''}, "
                   "compte stagiaire", 12, fill="#444"),
             _text(20, 70, f"Agent : {params['agent']}"
                   + ("" if params["complete"] else " ; essais en erreur exclus (voir llm.csv)"),
@@ -178,12 +178,12 @@ def figure(rows: list[dict]) -> str:
             + "".join(body) + "</svg>\n")
 
 
-def paths_for(agent: str) -> tuple[Path, Path, Path, Path]:
-    """(runs, summary, csv, figure) of one agent."""
-    if agent == "runner":
+def paths_for(agent: str, model: str = bench.REFERENCE_MODEL) -> tuple[Path, Path, Path, Path]:
+    """(runs, summary, csv, figure) of one agent and model."""
+    if agent == "runner" and model == bench.REFERENCE_MODEL:
         return RUNS, SUMMARY, CSV_OUT, FIGURE_OUT
-    source = bench.results_dir(agent)
-    suffix = "_" + bench.AGENTS[agent][2]
+    source = bench.results_dir(agent, model)
+    suffix = "_" + bench.results_folder(agent, model)
     return (source / "bench_runs.jsonl", source / "bench_summary.json",
             CSV_OUT.with_name(f"llm{suffix}.csv"),
             FIGURE_OUT.with_name(f"02_resultats_llm{suffix}.svg"))
@@ -194,8 +194,10 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = argparse.ArgumentParser(description="Level B table and figure (AG-24)")
     parser.add_argument("--agent", choices=list(bench.AGENTS), default="qwen-agent")
+    parser.add_argument("--model", default=bench.REFERENCE_MODEL,
+                        help="model of the runs to read (default: the reference model)")
     args = parser.parse_args(argv)
-    runs_path, summary_path, csv_out, figure_out = paths_for(args.agent)
+    runs_path, summary_path, csv_out, figure_out = paths_for(args.agent, args.model)
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     rows = table(load_runs(runs_path), summary)
     write_csv(rows, csv_out)

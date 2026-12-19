@@ -400,3 +400,14 @@ def test_connection_errors_stop_after_n_in_a_row_and_reset_on_success():
 def test_an_application_error_stops_at_once():
     outages, stop = bench.next_step("KeyError", 0, 3)
     assert stop is not None and "Application error (KeyError)" in stop and "--resume" in stop
+
+
+def test_another_model_never_shares_the_reference_results_folder():
+    assert bench.results_dir("qwen-agent", bench.REFERENCE_MODEL) == bench.RESULTS_DIR / "qwen_agent"
+    assert bench.results_dir("qwen-agent", "qwen3:4b") == bench.RESULTS_DIR / "qwen_agent_qwen3-4b"
+    assert bench.results_dir("runner", "qwen3:4b") == bench.RESULTS_DIR / "qwen3-4b"
+    for odd in ("../../etc", "a/b\\c", "qwen3:4b/.."):
+        assert "/" not in bench.model_suffix(odd) and "\\" not in bench.model_suffix(odd)
+        assert ".." not in bench.results_folder("qwen-agent", odd).split("_")[-1].split("-")
+    with pytest.raises(ValueError):
+        bench.model_suffix("::")

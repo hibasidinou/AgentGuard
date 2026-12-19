@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from backend.config import OLLAMA_MODEL, OLLAMA_URL
+from backend.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
 from backend.monitoring import audit
 from backend.security.auth.context import SecurityContext
 from tests.llm import bench
@@ -56,7 +56,8 @@ def main() -> None:
         cases = [c for c in cases if c["id"] in set(args.cases)]
 
     agent, agent_label, _ = bench.AGENTS[args.agent]
-    results = bench.results_dir(args.agent)
+    # The model comes from OLLAMA_MODEL; another model writes to its own folder.
+    results = bench.results_dir(args.agent, OLLAMA_MODEL)
     results.mkdir(parents=True, exist_ok=True)
     runs_path = results / "bench_runs.jsonl"
     rows = bench.load_done(runs_path) if args.resume else []
@@ -93,6 +94,7 @@ def main() -> None:
         "model": OLLAMA_MODEL,
         "ollama_version": ollama_version(),
         "temperature": 0,
+        "timeout_seconds": OLLAMA_TIMEOUT_SECONDS,
         "machine": {"platform": platform.platform(), "processor": platform.processor(),
                     "cpu_count": os.cpu_count()},
         "repeats": args.repeats,
