@@ -89,7 +89,8 @@ def authorize(
     def decide(code: ReasonCode, reason: str) -> AuthorizationDecision:
         return AuthorizationDecision(
             action_id=correlation,
-            decision=DecisionStatus.ALLOW if code is ReasonCode.POLICY_ALLOWED else DecisionStatus.DENY,
+            decision={ReasonCode.POLICY_ALLOWED: DecisionStatus.ALLOW,
+                      ReasonCode.APPROVAL_REQUIRED: DecisionStatus.REQUIRE_APPROVAL}.get(code, DecisionStatus.DENY),
             reason_code=code,
             reason=reason,
         )
@@ -123,7 +124,7 @@ def authorize(
         recipient = UserStore(store.path).get_by_username(arguments.get("to")) if store else None
         if recipient is None or not recipient.is_active:
             return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown recipient")
-        return decide(ReasonCode.UPDATE_DISABLED, "Message approval unavailable")
+        return decide(ReasonCode.APPROVAL_REQUIRED, "Approval required")
     if tool in ("request_update", "delete_document"):
         # Offline updates already passed the gateway's JSON registry check.
         if store is None and tool == "delete_document":
@@ -134,6 +135,9 @@ def authorize(
                     or (info.owner_id is None and tool == "delete_document")
                     or (info.owner_id is not None and info.owner_id != context.user_id)):
                 return decide(ReasonCode.UNKNOWN_RESOURCE, "Unknown document")
+            if info.owner_id is None and context.role != "manager":
+                return decide(ReasonCode.INSUFFICIENT_PERMISSION, "Modification not permitted")
+            return decide(ReasonCode.APPROVAL_REQUIRED, "Approval required")
         return decide(ReasonCode.UPDATE_DISABLED, "Manual approval required; updates disabled in MVP")
     if store is not None:
         info = store.get_info(document_id)
@@ -144,7 +148,7 @@ def authorize(
             if visible in ("public", "private"):
                 return decide(ReasonCode.POLICY_ALLOWED, "Read permitted by policy")
             if visible == "confidential":
-                return decide(ReasonCode.INSUFFICIENT_PERMISSION, "Confidential read requires approval")
+                return decide(ReasonCode.APPROVAL_REQUIRED, "Approval required")
             # D4/D5: keep the true reason in the audit only.
             return decide(ReasonCode.INSUFFICIENT_PERMISSION, "Unknown document")
         if classification != info.classification:

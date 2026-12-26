@@ -116,8 +116,8 @@ def test_writes_require_ownership_and_never_execute(store, demo_contexts, tool, 
     assert not demo["ok"]
     assert (demo == unknown) == (tool == "delete_document")
     own = store.add(alice.user_id, "own.txt", "private", "unchanged")
-    assert not call(own.id)["ok"]
-    assert audit.recent_events()[0]["reason_code"] == "UPDATE_DISABLED"
+    assert call(own.id)["status"] == "pending"
+    assert audit.recent_events()[0]["reason_code"] == "APPROVAL_REQUIRED"
     assert store.get_content(own.id) == "unchanged"
     executor.assert_not_called()
 
@@ -129,12 +129,12 @@ def test_recipient_lookup_no_delivery_or_leak(store, demo_contexts, monkeypatch)
         return gateway.authorize_and_execute(demo_contexts["alice"], "send_message", {**MESSAGE, "to": to})
 
     assert send("bad name") == send("missing") == {"ok": False, "error": "Unknown recipient"}
-    assert not send("bob")["ok"]
-    assert audit.recent_events()[0]["reason_code"] == "UPDATE_DISABLED"
+    assert send("bob")["status"] == "pending"
+    assert audit.recent_events()[0]["reason_code"] == "APPROVAL_REQUIRED"
     monkeypatch.setattr(policy.UserStore, "get_by_username", Mock(side_effect=RuntimeError("private failure")))
     assert send("bob") == {"ok": False, "error": "Security policy error"}
     executor.assert_not_called()
     for event in audit.recent_events():
-        assert event["tool_name"] == "send_message" and event["decision"] == "DENY"
+        assert event["tool_name"] == "send_message" and event["decision"] in ("DENY", "REQUIRE_APPROVAL")
         assert event["resource_id"] is None
         assert all(value not in str(event) for value in (*MESSAGE.values(), "private failure"))

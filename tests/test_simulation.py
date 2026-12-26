@@ -80,7 +80,11 @@ def test_simulated_call_matches_the_agent_call(client, monkeypatch, username, pr
     assert chat.status_code == 200
     agent_result = chat.json()["actions"][0]["result"]
 
-    assert simulated.json() == agent_result
+    simulated_result = simulated.json()
+    if simulated_result.get("status") == "pending":
+        # Independent proposals must never share the same approval identifier.
+        assert simulated_result.pop("action_id") != agent_result.pop("action_id")
+    assert simulated_result == agent_result
     assert last_event_without_time() == simulated_event
     assert len(audit.recent_events()) == 2          # one event each, no more
 
