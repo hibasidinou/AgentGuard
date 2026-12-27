@@ -7,12 +7,14 @@ import { DECISIONS, answerNotice } from './approvals.js';
 
 // Most recent messages kept on screen; older ones drop off (memory only).
 export const MAX_CONVERSATION = 50;
+// After an answer the next request moves up under the mouse: a double click must not answer it too.
+export const APPROVAL_LOCK_MS = 800;
 
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
     result: null, resultSource: null, events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
     conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
-    approvals: [], approvalsError: '', approvalBusy: false, approvalNotice: '', approvalContent: null };
+    approvals: [], approvalsError: '', approvalBusy: false, approvalLocked: false, approvalNotice: '', approvalContent: null };
 }
 
 export function createSessionController({ fetcher = (...args) => fetch(...args),
@@ -23,6 +25,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
   let expiryTimer = null;
   let eventRequest = null;
   let approvalRequest = null;
+  let approvalLockTimer = null;
   const pending = new Set();
   const listeners = new Set();
 
@@ -36,6 +39,8 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     session = null;
     if (expiryTimer !== null) cancel(expiryTimer);
     expiryTimer = null;
+    if (approvalLockTimer !== null) cancel(approvalLockTimer);
+    approvalLockTimer = null;
     for (const controller of pending) controller.abort();
     pending.clear();
     eventRequest = null;
@@ -266,9 +271,19 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     }
   }
 
+  /** Block the buttons for a moment. Only this timer unlocks them, whatever is hidden or refreshed meanwhile. */
+  function lockApprovals(version) {
+    update({ approvalLocked: true });
+    approvalLockTimer = schedule(() => {
+      if (version !== generation) return;
+      approvalLockTimer = null;
+      update({ approvalLocked: false });
+    }, APPROVAL_LOCK_MS);
+  }
+
   /** Accept or refuse one listed request. Only its ID is sent; never retried automatically. */
   async function answerApproval(actionId, decision) {
-    if (!checkExpiry() || snapshot.approvalBusy || !DECISIONS.includes(decision)) return;
+    if (!checkExpiry() || snapshot.approvalBusy || snapshot.approvalLocked || !DECISIONS.includes(decision)) return;
     const item = snapshot.approvals.find(a => a.action_id === actionId);
     if (!item) return;
     const version = generation;
@@ -287,6 +302,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       if (current(version)) update({ approvalNotice: answerNotice(item.tool, { ok: false }) });
     } finally {
       if (current(version)) {
+        lockApprovals(version);
         // Off the screen at once: an answered request cannot be answered again.
         update({ approvalBusy: false, approvals: snapshot.approvals.filter(a => a.action_id !== actionId) });
         void loadApprovals();

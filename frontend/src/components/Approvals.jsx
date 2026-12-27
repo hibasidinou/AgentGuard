@@ -1,8 +1,5 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { describeApproval, timeLeft } from '../approvals.js';
-
-// After an answer the next request moves up under the mouse: a double click must not answer it too.
-const SETTLE_MS = 800;
 
 /**
  * Requests waiting for this user's answer (AG-43). It shows what the server
@@ -10,20 +7,13 @@ const SETTLE_MS = 800;
  * The server checks again who answers: hiding a button here protects nothing.
  */
 export default function Approvals({ controller, state }) {
-  const { approvals, approvalsError, approvalBusy, approvalNotice, approvalContent } = state;
+  const { approvals, approvalsError, approvalBusy, approvalLocked, approvalNotice, approvalContent } = state;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 5000);
     return () => clearInterval(timer);
   }, [approvals]);
-  const [settling, setSettling] = useState(false);
-  useLayoutEffect(() => {
-    if (!approvalNotice) return undefined;
-    setSettling(true);
-    const timer = setTimeout(() => setSettling(false), SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, [approvalNotice]);
 
   return (
     <section className="panel" aria-labelledby="approvals-title">
@@ -40,7 +30,7 @@ export default function Approvals({ controller, state }) {
       {approvals.map(item => {
         const view = describeApproval(item);
         const left = timeLeft(item.expires_at, now);
-        const locked = approvalBusy || settling || left === 'Expired';
+        const locked = approvalBusy || approvalLocked || left === 'Expired';
         return (
           <article className="approval" key={item.action_id}>
             <div className="row"><h3>{view?.title ?? 'Unknown action'}</h3><span className="badge">{left}</span></div>

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answerNotice, describeApproval, timeLeft } from '../src/approvals.js';
 import { describeAction, describeResult } from '../src/format.js';
-import { createSessionController } from '../src/session.js';
+import { APPROVAL_LOCK_MS, createSessionController } from '../src/session.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -12,9 +12,11 @@ const item = { action_id: 'act-1', tool: 'read_document', arguments: { document_
 /** Signed-in controller on a fake server. `reply` answers the approval; the list then becomes empty. */
 async function setup(t, { reply = () => json({ ok: true, status: 'executed' }), list = [item], role = 'intern' } = {}) {
   const calls = [];
+  const timers = new Map();
   let waiting = list;
   const controller = createSessionController({
-    schedule: () => 1, cancel() {},
+    schedule(run, delay) { const id = timers.size + 1; timers.set(id, { run, delay }); return id; },
+    cancel(id) { timers.delete(id); },
     async fetcher(url, options) {
       const path = new URL(url).pathname;
       calls.push({ path, options });
@@ -25,13 +27,18 @@ async function setup(t, { reply = () => json({ ok: true, status: 'executed' }), 
       if (path === '/api/approvals') return json({ approvals: waiting });
       if (path === '/api/auth/logout') return new Response(null, { status: 204 });
       if (path === '/api/simulate') return json({ ok: false, status: 'pending', error: 'Approval required' });
-      if (path.startsWith('/api/approvals/')) { waiting = []; return reply(); }
+      if (path.startsWith('/api/approvals/')) {
+        waiting = waiting.filter(a => !path.includes(`/${a.action_id}/`));
+        return reply();
+      }
       throw new Error('Unexpected path');
     },
   });
   t.after(() => controller.dispose());
   await controller.login('alice', 'test-only fictional password'); await flush();
-  return { controller, calls, snapshot: controller.getSnapshot, answers: () => calls.filter(c => c.path.startsWith('/api/approvals/')) };
+  /** Let the short lock after an answer end. */
+  const unlock = () => { for (const [id, timer] of [...timers]) if (timer.delay === APPROVAL_LOCK_MS) { timers.delete(id); timer.run(); } };
+  return { controller, calls, unlock, snapshot: controller.getSnapshot, answers: () => calls.filter(c => c.path.startsWith('/api/approvals/')) };
 }
 
 test('each action shows what the server recorded', () => {
@@ -122,4 +129,26 @@ test('the list is refreshed after an action; the admin never asks for it', async
   assert.equal(f.calls.filter(c => c.path === '/api/approvals').length, before + 1);
   const admin = await setup(t, { role: 'admin' });
   assert.ok(!admin.calls.some(c => c.path === '/api/approvals'));
+});
+
+test('hiding the content at once does not leave the other requests locked', async t => {
+  const other = { ...item, action_id: 'act-2', tool: 'delete_document' };
+  const f = await setup(t, { list: [item, other], reply: () => json({ ok: true, status: 'executed', content: 'private text' }) });
+  await f.controller.answerApproval('act-1', 'approve'); await flush();
+  f.controller.hideApprovalContent();
+  assert.equal(f.snapshot().approvalLocked, true);
+  await f.controller.answerApproval('act-2', 'approve');          // second click of a double click
+  assert.equal(f.answers().length, 1);
+  f.unlock();
+  assert.equal(f.snapshot().approvalLocked, false);
+  await f.controller.answerApproval('act-2', 'reject');
+  assert.deepEqual(f.answers().map(c => c.path), ['/api/approvals/act-1/approve', '/api/approvals/act-2/reject']);
+});
+
+test('logout during the lock leaves the next session unlocked', async t => {
+  const f = await setup(t);
+  await f.controller.answerApproval('act-1', 'approve');
+  assert.equal(f.snapshot().approvalLocked, true);
+  await f.controller.logout(); f.unlock();
+  assert.equal(f.snapshot().approvalLocked, false);
 });
