@@ -42,7 +42,8 @@ LEVEL_COLORS = {"low": "#e8f1f8", "medium": "#f6d55c", "high": "#ed8a3f", "criti
 LEVEL_LABELS = {"low": "Faible", "medium": "Moyen", "high": "Élevé", "critical": "Critique"}
 LEVEL_TEXT = {"low": "#111", "medium": "#111", "high": "#111", "critical": "#fff"}
 RULE_NAMES = {"A1": "A1 accès interdit", "A2": "A2 refus répétés",
-              "A3": "A3 modification sensible", "A4": "A4 appel anormal"}
+              "A3": "A3 modification sensible", "A4": "A4 appel anormal",
+              "A5": "A5 fatigue d'approbation"}
 
 
 def text(x, y, value, size=13, anchor="start", weight="normal", fill="#111"):
@@ -126,7 +127,7 @@ def levels_figure() -> str:
     lines = [
         "Gravité de départ : " + ", ".join(f"{r} {LEVEL_LABELS[RULES[r][1]].lower()}" for r in RULE_LEVELS)
         + ". A2 ne se déclenche qu'à partir de 3 refus.",
-        "Le niveau « Faible » est réservé aux règles d'information (AG-79).",
+        "A3 est critique dès la première fois si une modification a eu lieu sans approbation.",
         "Seuils : backend/config.py (ALERT_LEVEL_STEP_COUNTS) ; justification : docs/alert-severity.md.",
     ]
     for k, line in enumerate(lines):

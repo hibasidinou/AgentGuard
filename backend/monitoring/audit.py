@@ -31,6 +31,7 @@ from threading import Lock
 
 from backend.config import AUDIT_MAX_EVENTS_IN_MEMORY
 from backend.monitoring.alerts import compute_alerts
+from backend.monitoring.approval_log import executions_without_approval
 from backend.monitoring.storage import EventStore
 from backend.schemas import AuditEvent, DecisionStatus, ReasonCode
 
@@ -159,14 +160,15 @@ def recent_events() -> list[dict]:
 
 
 def alerts() -> list[dict]:
-    """Alerts A1 to A4 computed from the events kept in memory (AG-38).
+    """Alerts A1 to A5 computed from the events kept in memory (AG-38, AG-79).
 
     Only the newest AUDIT_MAX_EVENTS_IN_MEMORY events are used, not the
-    whole SQLite history.
+    whole SQLite history. Changes that ran without approval come from the
+    approval log.
 
     The rules are in backend/monitoring/alerts.py and their thresholds in
     backend/config.py.
     """
     with _LOCK:
         events = list(_EVENTS)
-    return compute_alerts(events)
+    return compute_alerts(events, executions_without_approval())

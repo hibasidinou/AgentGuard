@@ -15,6 +15,7 @@ FIRST, SECOND = ALERT_LEVEL_STEP_COUNTS
     ("A2", 3, "medium"), ("A2", FIRST, "high"), ("A2", SECOND - 1, "high"), ("A2", SECOND, "critical"),
     ("A3", 1, "high"), ("A3", FIRST, "critical"),
     ("A4", 1, "medium"), ("A4", FIRST, "high"), ("A4", SECOND, "high"), ("A4", 500, "high"),
+    ("A5", 4, "low"), ("A5", FIRST, "medium"), ("A5", SECOND, "high"), ("A5", 500, "high"),
 ])
 def test_level_table(rule, count, level):
     assert priority_level(rule, count) == level
