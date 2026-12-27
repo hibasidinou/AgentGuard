@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from backend import main
 from backend.agent import runner
 from backend.monitoring import audit
-from backend.schemas import AuditEvent, AuthorizationDecision, DecisionStatus, ReasonCode
+from backend.schemas import AuditEvent, ReasonCode
 from backend.security import gateway, policy
 from backend.security.auth.context import resolve_security_context
 from backend.simulation import PRESETS
@@ -88,7 +88,7 @@ def test_every_preset_call_has_one_complete_event(client, username, role):
     ("list_documents", {}, "ALLOW", "POLICY_ALLOWED", None),
     ("read_document", {"document_id": "private-budget"}, "DENY", "INSUFFICIENT_PERMISSION", "private-budget"),
     ("read_document", {"document_id": "missing"}, "DENY", "UNKNOWN_RESOURCE", None),
-    ("request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, "DENY", "UPDATE_DISABLED", "public-roadmap"),
+    ("request_update", {"document_id": "public-roadmap", "proposed_text": "Proposed"}, "DENY", "INSUFFICIENT_PERMISSION", "public-roadmap"),
     ("delete_everything", {}, "DENY", "UNKNOWN_TOOL", None),
     ("read_document", {"document_id": 42}, "DENY", "INVALID_ARGUMENTS", None),
     ("read_document", {"document_id": "public-roadmap", "role": "manager"},
@@ -104,12 +104,10 @@ def test_each_kind_of_decision_is_logged_with_its_code(
     assert event["tool_name"] == expected_tool
 
 
-def test_pending_approval_is_logged_as_require_approval(client, monkeypatch):
-    def pending(context, tool, arguments, *, action_id):
-        return AuthorizationDecision(action_id=action_id, decision=DecisionStatus.REQUIRE_APPROVAL,
-                                     reason_code=ReasonCode.APPROVAL_REQUIRED, reason="Approval required")
-    monkeypatch.setattr(policy, "authorize", pending)
-    client.post("/api/simulate/presets/read-public", headers=bearer(sign_in(client, "bob")))
+def test_pending_approval_is_logged_as_require_approval(client):
+    response = client.post("/api/simulate/presets/request-update",
+                           headers=bearer(sign_in(client, "bob")))
+    assert response.json()["status"] == "pending"
     event, = audit.recent_events()
     assert_complete(event, actor="bob", role="manager")
     assert (event["decision"], event["reason_code"], event["allowed"]) == (

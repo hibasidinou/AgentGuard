@@ -10,12 +10,12 @@ from backend.schemas import (
     AuthorizationDecision, DecisionStatus, ReasonCode, ToolCall,
     new_action_id, safe_tool_name,
 )
-from backend.security import policy, validation
+from backend.security import approval, policy, validation
 from backend.security.auth.context import SecurityContext
 from backend.tools import documents
 
 # Internal, static dispatch table: no dynamic resolution of model-provided names.
-# No write executor exists in the MVP.
+# Critical actions are dispatched only by the separate approval flow.
 _EXECUTORS: Mapping[str, Callable[[SecurityContext, ToolCall], dict]] = MappingProxyType({
     "list_documents": documents._list_documents,
     "read_document": documents._read_document,
@@ -43,6 +43,7 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
     started_ns = time.perf_counter_ns()
     call = None
     executor = None
+    queue = None
     audit_tool = safe_tool_name(tool)
     target = "-"
     if not validation.is_supported_tool(tool):
@@ -85,6 +86,18 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
                         ReasonCode.POLICY_ALLOWED, ReasonCode.INSUFFICIENT_PERMISSION
                     ):
                         target = candidate
+                    if decision.decision is DecisionStatus.REQUIRE_APPROVAL:
+                        if candidate is not None:
+                            target = candidate
+                        try:
+                            queue = approval.current_approvals()
+                            queue._reserve(context, call)
+                        except approval.PendingLimit:
+                            queue = None
+                            decision = _deny(call.action_id, ReasonCode.APPROVAL_LIMIT, "Too many pending requests")
+                        except Exception:
+                            queue = None
+                            decision = _deny(call.action_id, ReasonCode.POLICY_ERROR, "Approval unavailable")
                     if decision.decision is DecisionStatus.ALLOW:
                         executor = _EXECUTORS.get(call.tool)
                         if executor is None:
@@ -110,8 +123,20 @@ def authorize_and_execute(context: SecurityContext, tool: object, arguments: obj
             latency_ms=(time.perf_counter_ns() - started_ns) / 1_000_000,
         )
     except Exception:
+        if queue is not None:
+            try:
+                queue._cancel_reservation(decision.action_id)
+            except Exception:
+                pass  # creating rows are never approvable, even on cleanup failure
         return {"ok": False, "error": "Security audit unavailable"}
 
+    if decision.decision is DecisionStatus.REQUIRE_APPROVAL and queue is not None:
+        try:
+            queue._activate(decision.action_id)
+        except Exception:
+            return {"ok": False, "error": "Approval unavailable"}
+        return {"ok": False, "error": "Approval required", "status": "pending",
+                "action_id": decision.action_id}
     if decision.decision is not DecisionStatus.ALLOW:
         return {"ok": False, "error": decision.reason}
     if call is None or executor is None:  # Defensive invariant.
