@@ -29,8 +29,11 @@ export function levelOf(event) {
 
 export function decisionText(event) { return DECISIONS[event.decision] ?? 'Unknown'; }
 
-/** "accepted, done"… or nothing when the action needed no approval or has no answer yet. */
-export function outcomeText(event) { return Object.hasOwn(OUTCOMES, event.outcome ?? '') ? OUTCOMES[event.outcome] : ''; }
+/** "accepted, done"… for an action that needed an approval; empty for the others. */
+export function outcomeText(event) {
+  if (event.decision !== 'REQUIRE_APPROVAL') return '';
+  return Object.hasOwn(OUTCOMES, event.outcome ?? '') ? OUTCOMES[event.outcome] : 'no answer yet';
+}
 
 /** Local time, always written the same way: 2026-12-19 14:05:09. */
 export function formatTime(timestamp) {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerText, describeAction, describeResult, explainReason, formatSize } from '../src/format.js';
+import { answerText, describeAction, describeResult, documentName, explainReason, formatSize } from '../src/format.js';
 
 test('answer text drops the model reasoning block', () => {
   assert.equal(answerText('<think>plan</think>\n\nThe roadmap has 3 milestones.'), 'The roadmap has 3 milestones.');
@@ -38,4 +38,11 @@ test('simulation results become sentences', () => {
 test('sizes are short', () => {
   assert.equal(formatSize(500), '500 B');
   assert.equal(formatSize(2048), '2.0 KB');
+});
+
+test('a long document ID is shortened, a name or a short ID is kept', () => {
+  const id = `doc-${'0123456789abcdef'.repeat(2)}`;
+  assert.equal(documentName(id), 'doc-01234567…');
+  assert.equal(documentName(id, [{ id, filename: 'notes.txt' }]), 'notes.txt');
+  assert.equal(documentName('private-budget'), 'private-budget');
 });

@@ -66,9 +66,10 @@ test('unexpected values stay readable', () => {
   assert.match(formatTime('2026-12-19T09:00:00Z'), /^2026-12-\d\d \d\d:\d\d:00$/);
 });
 
-test('a request shows how it ended, or nothing while there is no answer', () => {
+test('a request shows how it ended, or that there is no answer yet', () => {
   const events = ['a', 'b', 'toString'].map(action_id => ({ action_id, decision: 'REQUIRE_APPROVAL' }));
-  assert.deepEqual(linkAlerts(events, {}, { a: 'executed', b: 'rejected' }).map(outcomeText), ['accepted, done', 'refused by the user', '']);
-  assert.deepEqual(linkAlerts(events, {}, undefined).map(outcomeText), ['', '', '']);
-  assert.equal(outcomeText({ outcome: 'constructor' }), '');
+  assert.deepEqual(linkAlerts(events, {}, { a: 'executed', b: 'rejected' }).map(outcomeText), ['accepted, done', 'refused by the user', 'no answer yet']);
+  assert.deepEqual(linkAlerts(events, {}, undefined).map(outcomeText), ['no answer yet', 'no answer yet', 'no answer yet']);
+  assert.equal(outcomeText({ decision: 'REQUIRE_APPROVAL', outcome: 'constructor' }), 'no answer yet');
+  assert.equal(outcomeText({ decision: 'DENY' }), '');
 });

@@ -27,9 +27,9 @@ export function explainReason(reason) {
   return Object.hasOwn(REASONS, reason) ? REASONS[reason] : reason;
 }
 
-/** Name of a document the user can already see in their own list, or its ID. */
+/** Name of a document the user can already see in their own list, or its ID (long ones are shortened). */
 export function documentName(id, documents = []) {
-  return documents.find(d => d.id === id)?.filename ?? id;
+  return documents.find(d => d.id === id)?.filename ?? id.replace(/^(doc-[0-9a-f]{8})[0-9a-f]{24}$/, '$1…');
 }
 
 /** One tool call of the agent (AG-44): status (allowed, refused or pending), action and reason.
