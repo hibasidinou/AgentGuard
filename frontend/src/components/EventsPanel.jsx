@@ -4,9 +4,9 @@ import EventsTable from './EventsTable.jsx';
 import Timeline from './Timeline.jsx';
 
 /** Filters shared by the events table and the timeline (AG-42). */
-export default function EventsPanel({ events, links, alerts, documents = [], allUsers = false }) {
+export default function EventsPanel({ events, links, outcomes, alerts, documents = [], allUsers = false }) {
   const [filters, setFilters] = useState(NO_FILTER);
-  const linked = useMemo(() => linkAlerts(events, links), [events, links]);
+  const linked = useMemo(() => linkAlerts(events, links, outcomes), [events, links, outcomes]);
   const periods = useMemo(() => buildPeriods(linked), [linked]);
   const shown = linked.filter(event => matchesFilters(event, filters));
   const set = name => event => setFilters({ ...filters, [name]: event.target.value });

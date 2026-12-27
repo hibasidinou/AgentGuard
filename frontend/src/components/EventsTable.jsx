@@ -1,12 +1,12 @@
 import React from 'react';
-import { decisionText, formatTime, levelOf } from '../incidents.js';
+import { decisionText, formatTime, levelOf, outcomeText } from '../incidents.js';
 import { documentName } from '../format.js';
 
 export function LevelBadge({ level }) {
   return level === 'none' ? <span>-</span> : <span className={`badge ${level}`}>{level}</span>;
 }
 
-const DECISION_CLASS = { ALLOW: 'allowed', DENY: 'refused' };
+const DECISION_CLASS = { ALLOW: 'allowed', DENY: 'refused', REQUIRE_APPROVAL: 'pending' };
 
 export function DecisionBadge({ event }) {
   return <span className={`badge ${DECISION_CLASS[event.decision] ?? ''}`}>{decisionText(event)}</span>;
@@ -22,7 +22,7 @@ export default function EventsTable({ events, documents = [], allUsers = false }
         <tr key={e.action_id}>
           <td className="time">{formatTime(e.timestamp)}</td>
           {allUsers && <><td>{e.actor_id}</td><td>{e.session_role}</td></>}
-          <td>{e.tool_name}</td><td title={e.resource_id ?? undefined}>{e.resource_id ? documentName(e.resource_id, documents) : '-'}</td><td><DecisionBadge event={e} /></td><td>{e.reason}</td>
+          <td>{e.tool_name}</td><td title={e.resource_id ?? undefined}>{e.resource_id ? documentName(e.resource_id, documents) : '-'}</td><td><DecisionBadge event={e} /></td><td>{e.reason}{outcomeText(e) && `: ${outcomeText(e)}`}</td>
           <td>{e.alert_rules?.join(', ') || '-'}</td><td><LevelBadge level={levelOf(e)} /></td>
         </tr>))}</tbody>
     </table></div>

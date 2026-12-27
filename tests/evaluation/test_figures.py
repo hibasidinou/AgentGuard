@@ -26,10 +26,10 @@ def test_latency_figure_has_every_call_and_configuration():
 
 def test_levels_figure_follows_the_severity_code(monkeypatch):
     labels = texts(figures.levels_figure())
-    assert labels.count("Critique") == 5 and labels.count("Moyen") == 2
+    assert labels.count("Critique") == 5 and labels.count("Moyen") == 3 and labels.count("Faible") == 1
     # Changing a rule in the code changes the figure: it is never copied by hand.
     monkeypatch.setitem(figures.RULE_LEVELS, "A4", ("medium", "medium"))
-    assert texts(figures.levels_figure()).count("Moyen") == 4
+    assert texts(figures.levels_figure()).count("Moyen") == 5
 
 
 def test_main_writes_the_svg_files(tmp_path, monkeypatch):

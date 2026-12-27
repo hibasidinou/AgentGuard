@@ -10,6 +10,7 @@ goes up when the same user repeats it (how persistent they are):
 | A2 repeated denials       | medium | high     | critical | critical |
 | A3 sensitive modification | high   | critical | critical | critical |
 | A4 abnormal call          | medium | high     | high     | high     |
+| A5 approval fatigue       | low    | medium   | high     | high     |
 
 Why (detailed in docs/alert-severity.md):
 - A1 and A3 target data or changes the user's role does not allow, so they
@@ -19,7 +20,12 @@ Why (detailed in docs/alert-severity.md):
   number of refusals (automated or insistent attempts).
 - A4 is often a model mistake (unknown tool, wrong arguments) and touches no
   protected data: medium, never above high.
-- "low" is not used by A1 to A4 yet; it is kept for rules that only inform.
+- A5 refuses and leaks nothing: low, rising when the user keeps being asked,
+  because a person asked too often ends up accepting without reading.
+
+One exception (AG-79): an A3 alert about a change that really ran without an
+approval is critical at once (UNAPPROVED_CHANGE_LEVEL). It means a control was
+bypassed, so one time is already too many.
 
 The level is computed from the rule and the count only, never from a
 document ID or name, so it reveals nothing more than the alert itself.
@@ -34,7 +40,11 @@ RULE_LEVELS = {
     "A2": ("medium", "critical"),
     "A3": ("high", "critical"),
     "A4": ("medium", "high"),
+    "A5": ("low", "high"),
 }
+
+# Level of A3 when a change ran without a valid approval, whatever the count.
+UNAPPROVED_CHANGE_LEVEL = "critical"
 
 
 def priority_level(rule: str, count: int) -> str:

@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { answerText, describeAction } from '../format.js';
 
-function Action({ allowed, name, detail }) {
-  return <li><span className={`badge ${allowed ? 'allowed' : 'refused'}`}>{allowed ? 'Allowed' : 'Refused'}</span> {name}{detail && `: ${detail}`}</li>;
+const STATUS = { allowed: 'Allowed', refused: 'Refused', pending: 'Waiting for your approval' };
+
+function Action({ status, name, detail }) {
+  return <li><span className={`badge ${status}`}>{STATUS[status]}</span> {name}{detail && `: ${detail}`}</li>;
 }
 
 /**

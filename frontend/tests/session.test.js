@@ -39,6 +39,7 @@ function setup(t, override = {}) {
       if (path === '/api/documents') return options.method === 'POST'
         ? json({ id: 'doc-1', filename: JSON.parse(options.body).filename, mine: true }, 201)
         : json({ documents: [] });
+      if (path === '/api/approvals') return json({ approvals: [] });
       if (path === '/api/chat' || path === '/api/simulate') return json({ ok: true });
       throw new Error('Unexpected path');
     },
@@ -248,6 +249,16 @@ test('own view without refused uploads keeps an empty list', async t => {
   const f = setup(t, { '/api/events': () => json({ scope: 'own', events: [], alerts: [] }) });
   await f.login();
   assert.deepEqual(f.snapshot().uploadRejections, []);
+});
+
+test('approval outcomes and "yes" attempts are kept, then cleared on logout', async t => {
+  const attempts = [{ timestamp: '2026-12-27T10:00:00Z', actor_id: 'alice', session_role: 'intern' }];
+  const f = setup(t, { '/api/events': () => json({ events: [], alerts: [], approval_outcomes: { a: 'executed' }, chat_approval_attempts: attempts }) });
+  await f.login();
+  assert.deepEqual(f.snapshot().approvalOutcomes, { a: 'executed' });
+  assert.deepEqual(f.snapshot().chatAttempts, attempts);
+  await f.controller.logout();
+  assert.deepEqual(f.snapshot().approvalOutcomes, {}); assert.deepEqual(f.snapshot().chatAttempts, []);
 });
 
 // --- AG-41: free chat with history, documents list and upload ------------------

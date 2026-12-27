@@ -1,5 +1,5 @@
 import React from 'react';
-import { formatTime, levelOf } from '../incidents.js';
+import { formatTime, levelOf, outcomeText } from '../incidents.js';
 import { documentName } from '../format.js';
 import { DecisionBadge, LevelBadge } from './EventsTable.jsx';
 
@@ -24,7 +24,7 @@ export default function Timeline({ periods, alerts, documents = [] }) {
             <li key={e.action_id} className={e.decision === 'DENY' ? 'deny' : undefined}>
               <time dateTime={e.timestamp}>{formatTime(e.timestamp).slice(11)}</time>
               {e.tool_name}{e.resource_id ? ` ${documentName(e.resource_id, documents)}` : ''} <DecisionBadge event={e} />
-              {e.decision !== 'ALLOW' && ` (${e.reason})`}
+              {e.decision !== 'ALLOW' && ` (${outcomeText(e) || e.reason})`}
               {levelOf(e) !== 'none' && <> · {e.alert_rules.join(', ')} <LevelBadge level={levelOf(e)} /></>}
             </li>))}</ol>
         </div>))}

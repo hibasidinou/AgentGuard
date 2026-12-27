@@ -11,17 +11,17 @@ test('answer text drops the model reasoning block', () => {
 test('agent actions show the decision and a plain reason, without the file content', () => {
   const read = { tool: 'read_document', result: { ok: true, document_id: 'doc-1', content: 'SECRET' } };
   assert.deepEqual(describeAction(read, [{ id: 'doc-1', filename: 'notes.txt' }]),
-    { allowed: true, name: 'Read a document', detail: 'notes.txt' });
+    { status: 'allowed', name: 'Read a document', detail: 'notes.txt' });
   assert.equal(describeAction(read).detail, 'doc-1');
   assert.equal(describeAction({ tool: 'list_documents', result: { ok: true, documents: [{}, {}] } }).detail, '2 documents found');
   assert.deepEqual(describeAction({ tool: 'read_document', result: { ok: false, error: 'Unknown document' } }),
-    { allowed: false, name: 'Read a document', detail: 'not found, or not available to you' });
+    { status: 'refused', name: 'Read a document', detail: 'not found, or not available to you' });
 });
 
 test('an unexpected tool or reason is shown as it is, never as allowed', () => {
   assert.deepEqual(describeAction({ tool: 'toString', result: { ok: false, error: 'constructor' } }),
-    { allowed: false, name: 'toString', detail: 'constructor' });
-  assert.equal(describeAction({}).allowed, false);
+    { status: 'refused', name: 'toString', detail: 'constructor' });
+  assert.equal(describeAction({}).status, 'refused');
   assert.equal(explainReason(undefined), 'no reason given');
 });
 

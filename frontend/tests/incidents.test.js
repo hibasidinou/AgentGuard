@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NO_FILTER, buildPeriods, decisionText, filterPeriods, formatTime, levelOf, linkAlerts, matchesFilters } from '../src/incidents.js';
+import { NO_FILTER, buildPeriods, decisionText, filterPeriods, formatTime, levelOf, linkAlerts, matchesFilters, outcomeText } from '../src/incidents.js';
 
 let n = 0;
 const event = (minute, changes = {}) => ({
   timestamp: new Date(Date.UTC(2026, 11, 19, 9, minute)).toISOString(), request_id: `req-${minute}`,
   action_id: `act-${++n}`, actor_id: 'alice', session_role: 'intern', tool_name: 'read_document',
   resource_id: null, decision: 'ALLOW', reason: 'ok', alert_rules: [], alert_level: null, ...changes });
-const denied = { decision: 'DENY', alert_rules: ['A1'], alert_level: 'high' };
+const denied = { decision: 'DENY', alert_rules: ['A1'], alert_level: 'high', outcome: null };
 
 test('filters combine role, decision and level', () => {
   const blocked = event(0, denied);
@@ -22,8 +22,8 @@ test('filters combine role, decision and level', () => {
 test('alerts are attached by action_id only', () => {
   const [linked, plain] = linkAlerts([{ action_id: 'a' }, { action_id: 'toString' }],
     { a: { rules: ['A1'], level: 'high' } });
-  assert.deepEqual(linked, { action_id: 'a', alert_rules: ['A1'], alert_level: 'high' });
-  assert.deepEqual(plain, { action_id: 'toString', alert_rules: [], alert_level: null });
+  assert.deepEqual(linked, { action_id: 'a', alert_rules: ['A1'], alert_level: 'high', outcome: null });
+  assert.deepEqual(plain, { action_id: 'toString', alert_rules: [], alert_level: null, outcome: null });
   assert.equal(linkAlerts([{ action_id: 'a' }], undefined)[0].alert_level, null);
 });
 
@@ -64,4 +64,11 @@ test('unexpected values stay readable', () => {
   assert.equal(decisionText({ decision: 'OTHER' }), 'Unknown');
   assert.equal(formatTime('nope'), '-');
   assert.match(formatTime('2026-12-19T09:00:00Z'), /^2026-12-\d\d \d\d:\d\d:00$/);
+});
+
+test('a request shows how it ended, or nothing while there is no answer', () => {
+  const events = ['a', 'b', 'toString'].map(action_id => ({ action_id, decision: 'REQUIRE_APPROVAL' }));
+  assert.deepEqual(linkAlerts(events, {}, { a: 'executed', b: 'rejected' }).map(outcomeText), ['accepted, done', 'refused by the user', '']);
+  assert.deepEqual(linkAlerts(events, {}, undefined).map(outcomeText), ['', '', '']);
+  assert.equal(outcomeText({ outcome: 'constructor' }), '');
 });

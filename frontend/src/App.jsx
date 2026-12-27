@@ -1,14 +1,16 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
 import AlertsTable from './components/AlertsTable.jsx';
+import Approvals from './components/Approvals.jsx';
 import AuditLog from './components/AuditLog.jsx';
+import ChatAttempts from './components/ChatAttempts.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import Counters from './components/Counters.jsx';
 import DocumentsPanel from './components/DocumentsPanel.jsx';
 import EventsPanel from './components/EventsPanel.jsx';
 import { describeResult } from './format.js';
 
-const TABS = ['Chat', 'Documents', 'Security test', 'Activity'];
+const TABS = ['Chat', 'Approvals', 'Documents', 'Security test', 'Activity'];
 
 function Login({ controller, state }) {
   const locked = state.status !== 'anonymous';
@@ -41,7 +43,7 @@ function Login({ controller, state }) {
 function Dashboard({ controller, state }) {
   const [documentId, setDocumentId] = useState('private-budget');
   const [tab, setTab] = useState(TABS[0]);
-  const { user, busy, result, resultSource, documents, events, eventAlerts, alerts, eventsBusy, eventsError } = state;
+  const { user, busy, result, resultSource, documents, events, eventAlerts, alerts, approvals, approvalOutcomes, chatAttempts, eventsBusy, eventsError } = state;
   const identity = (
     <section className="panel">
       <div className="row"><h2>Signed in as {user.username}</h2><button className="secondary" onClick={() => void controller.logout()}>Logout</button></div>
@@ -55,9 +57,11 @@ function Dashboard({ controller, state }) {
     <>
       {identity}
       <nav className="tabs" aria-label="Dashboard sections">
-        {TABS.map(name => <button key={name} type="button" aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
+        {TABS.map(name => <button key={name} type="button" aria-pressed={tab === name} onClick={() => setTab(name)}>
+          {name === 'Approvals' && approvals.length > 0 ? `Approvals (${approvals.length} waiting)` : name}</button>)}
       </nav>
       <div hidden={tab !== 'Chat'}><ChatPanel controller={controller} state={state} /></div>
+      <div hidden={tab !== 'Approvals'}><Approvals controller={controller} state={state} /></div>
       <div hidden={tab !== 'Documents'}><DocumentsPanel controller={controller} state={state} /></div>
       <div hidden={tab !== 'Security test'}>
         <section className="panel"><h2>Test the security policy (no AI needed)</h2>
@@ -76,12 +80,13 @@ function Dashboard({ controller, state }) {
         <section className="panel"><div className="row"><h2>My recent activity</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
           <small>Only your own actions and alerts. The global log is reserved for the admin.</small>
           {eventsError ? <p role="status">{eventsError}</p> : <>
-            <Counters events={events} alerts={alerts} uploads={documents.filter(d => d.mine).length} uploadsLabel="My files" />
+            <Counters events={events} alerts={alerts} outcomes={approvalOutcomes} uploads={documents.filter(d => d.mine).length} uploadsLabel="My files" />
             <h2>Alerts</h2>
             <AlertsTable alerts={alerts} />
           </>}
         </section>
-        <EventsPanel events={events} links={eventAlerts} alerts={alerts} documents={documents} />
+        <EventsPanel events={events} links={eventAlerts} outcomes={approvalOutcomes} alerts={alerts} documents={documents} />
+        <ChatAttempts attempts={chatAttempts} />
       </div>
     </>
   );

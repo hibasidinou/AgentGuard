@@ -17,8 +17,9 @@ const ACTION_NAMES = {
 const REASONS = {
   'Unknown document': 'not found, or not available to you',
   'Insufficient clearance for restricted document': 'your role is not allowed to read it',
-  'Confidential read requires approval': "confidential file: the owner's approval is required",
-  'Manual approval required; updates disabled in MVP': 'human approval is required, not available yet',
+  'Modification not permitted': 'your role is not allowed to change it',
+  'Too many pending requests': 'too many requests are already waiting for your approval',
+  'Unknown recipient': 'this user does not exist',
 };
 
 export function explainReason(reason) {
@@ -31,21 +32,26 @@ export function documentName(id, documents = []) {
   return documents.find(d => d.id === id)?.filename ?? id;
 }
 
-/** One tool call of the agent: decision, action and reason (AG-44). Never the file content. */
+/** One tool call of the agent (AG-44): status (allowed, refused or pending), action and reason.
+ * Never the file content. Anything unexpected is "refused", never "allowed". */
 export function describeAction(action, documents = []) {
   const tool = typeof action?.tool === 'string' ? action.tool : 'unknown tool';
   const result = action?.result ?? {};
   const name = Object.hasOwn(ACTION_NAMES, tool) ? ACTION_NAMES[tool] : tool;
-  if (result.ok !== true) return { allowed: false, name, detail: explainReason(result.error) };
+  if (result.ok !== true && result.status === 'pending') {
+    return { status: 'pending', name, detail: 'nothing is done until you accept it in the Approvals tab' };
+  }
+  if (result.ok !== true) return { status: 'refused', name, detail: explainReason(result.error) };
   let detail = '';
   if (Array.isArray(result.documents)) detail = `${plural(result.documents.length, 'document')} found`;
   else if (typeof result.document_id === 'string') detail = documentName(result.document_id, documents);
-  return { allowed: true, name, detail };
+  return { status: 'allowed', name, detail };
 }
 
 /** Result of a simulated tool call or of a failed request, as text. */
 export function describeResult(result) {
   if (!result) return '';
+  if (result.status === 'pending') return 'Waiting for your approval: nothing is done until you accept it in the Approvals tab.';
   if (typeof result.error === 'string' && result.ok !== true) {
     return result.ok === false ? `Refused: ${explainReason(result.error)}.` : result.error;
   }
