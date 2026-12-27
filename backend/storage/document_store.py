@@ -11,11 +11,14 @@ the security gateway has allowed the call.
 
 Files are never written to disk and no path is ever built from a filename.
 All SQL uses `?` placeholders: no SQL text is built from user input.
+
+The upload rules (name, text, size) are Hiba's validator
+(backend/security/upload_validation.py, AG-72): this module calls it and only
+keeps what needs the database, the per-user quota.
 """
 import hashlib
 import os
 import sqlite3
-import unicodedata
 import uuid
 from collections.abc import Iterable
 from contextlib import closing
@@ -23,9 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from backend.config import (
-    DOCUMENT_FILENAME_MAX_LENGTH, DOCUMENT_MAX_BYTES,
-    DOCUMENT_MAX_FILES_PER_USER, DOCUMENT_MAX_TOTAL_BYTES_PER_USER,
+from backend.config import DOCUMENT_MAX_FILES_PER_USER, DOCUMENT_MAX_TOTAL_BYTES_PER_USER
+from backend.security.upload_validation import (
+    UploadValidationError, validate_upload, validate_upload_content, validate_upload_filename,
 )
 
 UPLOAD_CLASSIFICATIONS = ("public", "private", "confidential")
@@ -79,47 +82,43 @@ class DemoDocument:
 
 
 class UploadRejected(ValueError):
-    """The file breaks an upload rule. The message is fixed, never the input."""
+    """The file breaks an upload rule. The message is fixed, never the input.
+
+    ``code`` says which rule, for the admin-only log of refused uploads:
+    FILE_TOO_LARGE, INVALID_NAME or INVALID_CONTENT (from the validator), or
+    QUOTA_REACHED. It is None for a call the HTTP layer can never make (wrong
+    owner or classification type): those are not logged.
+    """
+
+    def __init__(self, code: str | None = None, message: str = "File rejected"):
+        self.code = code
+        super().__init__(message)
 
 
 class QuotaExceeded(UploadRejected):
     """The user already has too many files or too many bytes."""
+
+    def __init__(self):
+        super().__init__("QUOTA_REACHED", "Upload quota reached")
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _encoded_content(content: object) -> bytes:
-    """Return the UTF-8 bytes of a valid text content, or raise UploadRejected."""
-    if not isinstance(content, str) or "\x00" in content:
-        raise UploadRejected("File rejected")
-    try:
-        data = content.encode("utf-8")  # a lone surrogate is not valid text
-    except UnicodeEncodeError:
-        raise UploadRejected("File rejected") from None
-    if not 0 < len(data) <= DOCUMENT_MAX_BYTES:
-        raise UploadRejected("File rejected")
-    return data
+def _rejected(error: UploadValidationError) -> UploadRejected:
+    # Keep the store's own exception type for its callers; only the fixed code
+    # is copied, never anything from the input.
+    return UploadRejected(error.code)
 
 
 def clean_filename(filename: object) -> str:
-    """Return the display name to store, or raise UploadRejected.
-
-    Trimmed and Unicode NFC. Refused: empty, too long, a slash or backslash,
-    and control or invisible format characters (Unicode category "C"), which
-    could hide or reverse part of the name on screen.
-    """
-    if not isinstance(filename, str):
-        raise UploadRejected("File rejected")
-    name = unicodedata.normalize("NFC", filename.strip())
-    if not 1 <= len(name) <= DOCUMENT_FILENAME_MAX_LENGTH:
-        raise UploadRejected("File rejected")
-    if "/" in name or "\\" in name:
-        raise UploadRejected("File rejected")
-    if any(unicodedata.category(char).startswith("C") for char in name):
-        raise UploadRejected("File rejected")
-    return name
+    """Return the display name to store, or raise UploadRejected (validator rules)."""
+    try:
+        return validate_upload_filename(filename)
+    except UploadValidationError as error:
+        rejected = _rejected(error)
+    raise rejected
 
 
 def _info(row: sqlite3.Row) -> DocumentInfo:
@@ -186,14 +185,20 @@ class DocumentStore:
 
         The quota check and the insert run in ONE transaction (BEGIN
         IMMEDIATE), so two parallel uploads cannot go over the quota.
-        Raises UploadRejected or QuotaExceeded with a fixed message.
+        Raises UploadRejected or QuotaExceeded with a fixed message and code.
         """
         if not isinstance(owner_id, int) or isinstance(owner_id, bool):
-            raise UploadRejected("File rejected")
+            raise UploadRejected()
         if classification not in UPLOAD_CLASSIFICATIONS:
-            raise UploadRejected("File rejected")
-        name = clean_filename(filename)
-        data = _encoded_content(content)
+            raise UploadRejected()
+        try:
+            name, data = validate_upload(filename, content)
+        except UploadValidationError as error:
+            rejected = _rejected(error)
+        else:
+            rejected = None
+        if rejected is not None:
+            raise rejected
         info = DocumentInfo(
             id=UPLOAD_ID_PREFIX + uuid.uuid4().hex,
             owner_id=owner_id,
@@ -212,7 +217,7 @@ class DocumentStore:
                 ).fetchone()
                 if (count >= DOCUMENT_MAX_FILES_PER_USER
                         or total + info.size > DOCUMENT_MAX_TOTAL_BYTES_PER_USER):
-                    raise QuotaExceeded("Upload quota reached")
+                    raise QuotaExceeded()
                 conn.execute(
                     "INSERT INTO documents (id, owner_id, filename, classification, content, "
                     "size, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -258,9 +263,64 @@ class DocumentStore:
             ).fetchall()
         return [_info(row) for row in rows]
 
-    def delete(self, document_id: str) -> bool:
-        """Reserved for delete_document (AG-71, step P2). Not exposed in P1."""
+    def delete(self, document_id: str, owner_id: int | None = None) -> bool:
+        """Reserved for delete_document (AG-71). Demo documents are never deleted.
+
+        With ``owner_id``, the owner is checked in the same SQL statement, so
+        nothing can change between the check and the deletion.
+        """
+        sql = "DELETE FROM documents WHERE id = ? AND owner_id IS NOT NULL"
+        params: tuple = (document_id,)
+        if owner_id is not None:
+            sql += " AND owner_id = ?"
+            params += (owner_id,)
         with closing(self._connect()) as conn:
-            cursor = conn.execute("DELETE FROM documents WHERE id = ? AND owner_id IS NOT NULL",
-                                  (document_id,))
+            cursor = conn.execute(sql, params)
+        return cursor.rowcount == 1
+
+    def replace_content(self, document_id: str, content: str, expected_sha256: str) -> bool:
+        """Reserved for an APPROVED request_update (AG-71). Compare-and-swap.
+
+        The content is replaced only if the document still has the SHA-256 it
+        had when the change was requested: a document changed (or already
+        updated by the same request) since then is left untouched and False is
+        returned. Owner, name and classification never change. The content
+        rules of uploads apply, and for an uploaded file the owner's byte quota
+        is checked again in the same transaction (UploadRejected, QuotaExceeded).
+        """
+        if not isinstance(document_id, str) or not isinstance(expected_sha256, str):
+            return False
+        try:
+            data = validate_upload_content(content)
+        except UploadValidationError as error:
+            rejected = _rejected(error)
+        else:
+            rejected = None
+        if rejected is not None:
+            raise rejected
+        new_sha256 = hashlib.sha256(data).hexdigest()
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT owner_id, size, sha256 FROM documents WHERE id = ?",
+                                   (document_id,)).fetchone()
+                if row is None or row["sha256"] != expected_sha256:
+                    conn.execute("ROLLBACK")
+                    return False
+                if row["owner_id"] is not None:
+                    (total,) = conn.execute(
+                        "SELECT COALESCE(SUM(size), 0) FROM documents WHERE owner_id = ?",
+                        (row["owner_id"],),
+                    ).fetchone()
+                    if total - row["size"] + len(data) > DOCUMENT_MAX_TOTAL_BYTES_PER_USER:
+                        raise QuotaExceeded()
+                cursor = conn.execute(
+                    "UPDATE documents SET content = ?, size = ?, sha256 = ? "
+                    "WHERE id = ? AND sha256 = ?",
+                    (content, len(data), new_sha256, document_id, expected_sha256),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
         return cursor.rowcount == 1

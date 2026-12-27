@@ -12,6 +12,14 @@ from backend.security.auth.users import UserStore
 from backend.simulation import PRESETS, list_presets
 
 
+@pytest.fixture(autouse=True)
+def ag19_chat_loop(monkeypatch):
+    """These tests script the model in the AG-19 format (runner.next_message): pin
+    /api/chat to that loop. The same properties with Qwen-Agent, the default since
+    AG-70, are tested in tests/llm/test_chat_route.py."""
+    monkeypatch.setattr(main, "run_agent", runner.run_agent)
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     password = secrets.token_urlsafe(24)
@@ -72,7 +80,11 @@ def test_simulated_call_matches_the_agent_call(client, monkeypatch, username, pr
     assert chat.status_code == 200
     agent_result = chat.json()["actions"][0]["result"]
 
-    assert simulated.json() == agent_result
+    simulated_result = simulated.json()
+    if simulated_result.get("status") == "pending":
+        # Independent proposals must never share the same approval identifier.
+        assert simulated_result.pop("action_id") != agent_result.pop("action_id")
+    assert simulated_result == agent_result
     assert last_event_without_time() == simulated_event
     assert len(audit.recent_events()) == 2          # one event each, no more
 

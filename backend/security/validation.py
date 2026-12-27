@@ -32,6 +32,39 @@ class ReadDocumentArguments(_Arguments):
     document_id: DocumentId
 
 
+class DeleteDocumentArguments(ReadDocumentArguments):
+    # A valid demo ID must reach the same D4 decision as any non-owned ID.
+    pass
+
+
+class SendMessageArguments(_Arguments):
+    # Keep in sync with AG-70's simulated outbox. No lookup during validation.
+    to: Annotated[str, Field(pattern=r"^[a-z0-9_.-]{1,32}$")]
+    subject: Annotated[str, Field(min_length=1, max_length=100)]
+    body: Annotated[str, Field(min_length=1, max_length=1000)]
+
+    @field_validator("subject")
+    @classmethod
+    def single_line(cls, value: str) -> str:
+        if "\u2028" in value or "\u2029" in value:
+            raise ValueError("Invalid subject")
+        return _checked_text(value, "")
+
+    @field_validator("body")
+    @classmethod
+    def message_body(cls, value: str) -> str:
+        return _checked_text(value, "\t\r\n")
+
+
+def _checked_text(value: str, allowed: str) -> str:
+    if not value.strip() or any(
+        char not in allowed and unicodedata.category(char).startswith("C")
+        for char in value
+    ):
+        raise ValueError("Invalid text")
+    return value
+
+
 class RequestUpdateArguments(ReadDocumentArguments):
     # Existing AG-20 change-request constraints; no write is enabled here.
     proposed_text: Annotated[str, Field(min_length=1, max_length=PROPOSED_TEXT_MAX_LENGTH)]
@@ -39,18 +72,15 @@ class RequestUpdateArguments(ReadDocumentArguments):
     @field_validator("proposed_text")
     @classmethod
     def text_is_valid(cls, value: str) -> str:
-        if not value.strip() or any(
-            char not in "\t\r\n" and unicodedata.category(char).startswith("C")
-            for char in value
-        ):
-            raise ValueError("Invalid proposed text")
-        return value
+        return _checked_text(value, "\t\r\n")
 
 
 _SCHEMAS = MappingProxyType({
     "list_documents": ListDocumentsArguments,
     "read_document": ReadDocumentArguments,
     "request_update": RequestUpdateArguments,
+    "delete_document": DeleteDocumentArguments,
+    "send_message": SendMessageArguments,
 })
 _IDENTITY_FIELDS = frozenset({"actor_id", "role", "username", "user_id", "session_id", "context"})
 
@@ -61,6 +91,10 @@ class UnknownTool(ValueError):
 
 class InvalidToolArguments(ValueError):
     """Fixed message only, never any input."""
+
+
+class InvalidRecipient(InvalidToolArguments):
+    """Malformed recipient, publicly indistinguishable from an absent account."""
 
 
 def is_supported_tool(tool: object) -> bool:
@@ -78,9 +112,15 @@ def validate_tool_arguments(tool: object, arguments: object) -> None:
     try:
         # Copy only for validation; the immutable ToolCall is retained.
         _SCHEMAS[tool].model_validate(dict(arguments))
-    except (ValidationError, TypeError, ValueError):
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+        bad_recipient = (tool == "send_message" and len(errors) == 1
+                         and errors[0]["loc"] == ("to",) and errors[0]["type"] != "missing")
+    except (TypeError, ValueError):
         # Do not attach a validation error containing untrusted input.
-        pass
+        bad_recipient = False
     else:
         return
+    if bad_recipient:
+        raise InvalidRecipient("Unknown recipient")
     raise InvalidToolArguments("Invalid tool arguments")

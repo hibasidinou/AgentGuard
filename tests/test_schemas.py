@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from backend.schemas import (
-    TOOL_NAMES,
+    EXPOSED_TOOL_NAMES,
     AuditEvent,
     AuthorizationDecision,
     DecisionStatus,
@@ -217,7 +217,7 @@ def test_roles_match_the_user_store():
 def test_tool_names_match_the_simulation_endpoint():
     from backend.main import SimulateRequest
 
-    assert set(get_args(SimulateRequest.model_fields["tool"].annotation)) == set(TOOL_NAMES)
+    assert set(get_args(SimulateRequest.model_fields["tool"].annotation)) == set(EXPOSED_TOOL_NAMES)
 
 
 

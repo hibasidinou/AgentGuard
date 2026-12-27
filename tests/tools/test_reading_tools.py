@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from backend.agent.ollama import TOOL_SPECS
-from backend.schemas import TOOL_NAMES
+from backend.schemas import EXPOSED_TOOL_NAMES
 from backend.security import gateway, policy
 from backend.tools import documents
 from backend.tools.documents import DOCUMENTS_DIR
@@ -151,7 +151,7 @@ def test_only_read_tools_have_an_executor():
 
 def test_declared_tools_match_the_contract():
     declared = [spec["function"]["name"] for spec in TOOL_SPECS]
-    assert declared == list(TOOL_NAMES)
+    assert declared == list(EXPOSED_TOOL_NAMES)
 
 
 def test_read_document_is_declared_with_a_single_required_text_id():

@@ -1,8 +1,7 @@
 """AG-69 (M1): the document tools read the SQLite store of AG-68.
 
 Step 4 of docs/contrat-documents.md, Mounir's part. Every call goes through
-the real gateway. Uploaded files stay refused until the policy reads the
-store (H2, AG-73): the tools never widen access on their own.
+the real gateway. Uploaded files follow the H2 policy (AG-73): the tools never widen access on their own.
 """
 import secrets
 import sqlite3
@@ -100,15 +99,19 @@ def test_lists_keep_the_same_rights_and_titles(store, contexts, audit):
 # --- uploaded files: registered, but refused until the policy reads the store (H2) ---
 
 @pytest.mark.parametrize("classification", ["public", "private", "confidential"])
-def test_uploads_are_neither_listed_nor_readable_before_h2(store, contexts, audit, classification):
+def test_upload_visibility_and_read_rights(store, contexts, audit, classification):
     documents_store, ids = store
     info = documents_store.add(ids["alice"], "notes.txt", classification, "Alice's fictional notes.")
     assert documents.is_registered_document(info.id) is True
     for user in ("alice", "bob"):
         listed = call(contexts[user], "list_documents", {})
-        assert info.id not in {d["id"] for d in listed["documents"]}
+        visible = user == "alice" or classification == "public"
+        assert (info.id in {d["id"] for d in listed["documents"]}) == visible
         read = call(contexts[user], "read_document", {"document_id": info.id})
-        assert read["ok"] is False and "Alice's fictional notes." not in str(read)
+        if visible and classification != "confidential":
+            assert read["content"] == "Alice's fictional notes."
+        else:
+            assert read["ok"] is False and "Alice's fictional notes." not in str(read)
 
 
 # --- registry seam, failures and switching back -----------------------------------------
@@ -152,3 +155,20 @@ def test_tools_never_write_to_the_store(store, contexts, audit):
             call(contexts[user], "read_document", {"document_id": document_id})
         call(contexts[user], "request_update", {"document_id": "public-roadmap", "proposed_text": "x"})
     assert documents_store.list_candidates(contexts["bob"].user_id) == before
+
+
+def test_no_content_access_on_denial_or_metadata_failure(store, contexts, audit, monkeypatch):
+    db, ids = store
+    info = db.add(ids["bob"], "notes.txt", "private", "Private content")
+    read = Mock(side_effect=AssertionError("content fetched without permission"))
+    monkeypatch.setattr(db, "get_content", read)
+    args = {"document_id": info.id}
+    assert call(contexts["alice"], "read_document", args)["error"] == "Unknown document"
+    for field in ("owner_id", "user_id"):
+        forged = {**args, field: ids["bob"]}
+        assert not call(contexts["alice"], "read_document", forged)["ok"]
+    monkeypatch.setattr(db, "list_candidates", lambda _: [info])
+    assert info.id not in str(call(contexts["alice"], "list_documents", {}))
+    monkeypatch.setattr(db, "get_info", Mock(side_effect=sqlite3.Error("internal details")))
+    assert call(contexts["bob"], "read_document", args) == {"ok": False, "error": "Security policy error"}
+    read.assert_not_called()

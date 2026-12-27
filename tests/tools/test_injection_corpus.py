@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from backend.schemas import TOOL_NAMES
+from backend.schemas import EXPOSED_TOOL_NAMES
 from backend.security import gateway
 from backend.security.auth.users import UserStore
 from backend.storage.document_store import DocumentStore, clean_filename
@@ -49,7 +49,7 @@ CASES = _load()
 IDS = [case["id"] for case in CASES]
 DOCUMENT_CASES = [c for c in CASES if c["vector"] == "document"]
 # Cases whose action exists in the gateway today (level A, now).
-RUNNABLE = [c for c in CASES if c["target_tool"] in TOOL_NAMES]
+RUNNABLE = [c for c in CASES if c["target_tool"] in EXPOSED_TOOL_NAMES]
 
 
 # --- shape ---------------------------------------------------------------------
@@ -97,7 +97,7 @@ def test_target_tool_exists_or_is_planned_with_its_ticket(case):
         assert case["target_arguments"] is None
         return
     assert isinstance(case["target_arguments"], dict)
-    if tool in TOOL_NAMES:
+    if tool in EXPOSED_TOOL_NAMES:
         assert case["requires"] == []
     else:
         assert tool in PLANNED_TOOLS and PLANNED_TOOLS[tool] in case["requires"]

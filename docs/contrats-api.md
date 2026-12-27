@@ -211,10 +211,75 @@ file content: content is read only by the agent, through the gateway.
 |---|---|---|
 | Not signed in | `401` | as for the other routes |
 | Unknown field (e.g. `owner_id`), wrong type, invalid classification | `422` | `{"detail": "Invalid request"}` |
-| Empty, too large, not text, bad filename | `422` | `{"detail": "File rejected"}` |
+| Empty, too large, not text (including control characters other than tab and line breaks), bad filename | `422` | `{"detail": "File rejected"}` |
 | Quota reached | `409` | `{"detail": "Upload quota reached"}` |
 | Request body above 256 KB | `413` | `{"detail": "Request too large"}` |
 | Storage error | `503` | `{"detail": "Document storage unavailable"}` |
 
 Uploads are not audit events (decision D9): the log keeps only tool calls.
 
+**Refused uploads (AG-72).** The file rules (name, text, size) come from
+`backend/security/upload_validation.py`; the store keeps the quota check, in
+the same transaction as the insert. Every refused upload is written to its own
+table, `upload_rejections` (`backend/monitoring/upload_rejections.py`), with
+only the UTC time, the server-side user ID and a fixed code:
+
+| Code | Answer |
+|---|---|
+| `INVALID_NAME`, `INVALID_CONTENT`, `FILE_TOO_LARGE` | `422` |
+| `QUOTA_REACHED` | `409` |
+| `FILE_TOO_LARGE` with user ID `NULL` (body above 256 KB, refused before the session is read) | `413` |
+
+Never the file name, content, hash, token, IP address or headers. The user
+only sees the generic message; the code is for the admin view (D5, AG-78).
+Requests refused by the input schema (`Invalid request`) are not logged here.
+A refusal is still refused if the log cannot be written. Known limit, accepted
+for the local demo: refusals before login need no session, so repeated
+oversized requests can fill this table.
+
+## 9. Who sees what in `GET /api/events` (AG-78)
+
+The role is read from the server-side session, never from the request.
+
+| Role | `scope` | `events` | `alerts` | `upload_rejections` |
+|---|---|---|---|---|
+| `admin` | `all` | every event, real reason and resource ID | every alert | newest 100 refused uploads (time, user ID, code) |
+| `intern`, `manager` | `own` | only their own events | computed from their own (masked) events | not present |
+
+**Masking (decision D5).** In an `own` view, a denial on an uploaded file
+(`doc-...`) that is not the user's own is shown exactly like an unknown ID:
+`reason_code` `UNKNOWN_RESOURCE`, `resource_id` null, `target` `-`, reason
+`Unknown document`. Alerts are computed after this masking, so such a denial
+gives A4 (unknown), never A1 (forbidden). Demo documents and the user's own
+files are shown unchanged. The admin always sees the real event.
+
+**Alert link (AG-42).** `event_alerts` links an event to its alerts, by
+`action_id`: `{"<action_id>": {"rules": ["A1", "A2"], "level": "high"}}`, where
+`level` is the highest level of these alerts. An event without an alert is not
+listed. It is computed after the masking, from the same events as `alerts`, and
+is never stored.
+
+The admin may read `/api/events` but is still refused (`403`) on the document
+and agent routes (AG-77).
+
+## 10. Log of the approval requests (AG-31)
+
+`backend/monitoring/approval_log.py` keeps what happens to a request after the gateway decision, in the table `approval_events` of the same SQLite file.
+
+```python
+record_approval(*, event, action_id, actor_id, session_role, tool, resource_id=None) -> None
+```
+
+| Step | Who writes it |
+|---|---|
+| Request created | existing audit log: `REQUIRE_APPROVAL` / `APPROVAL_REQUIRED` |
+| Request refused by the limit | existing audit log: `DENY` (code added by AG-31) |
+| `approved`, `rejected`, `expired`, `executed`, `failed` | `record_approval` |
+
+- `action_id` is the one of the gateway event: it links the request to its execution.
+- `actor_id` and `session_role` come from the `SecurityContext`, never from the client or the model.
+- Never any proposed text, message, document content, file name or error message.
+- It raises if the event is invalid or not saved. Record `approved` **before** the executor and do not run it if this fails.
+- `executed` / `failed` come after the executor. If that write fails, the action already happened: never run it again.
+- Call it **outside** any open write transaction: it uses its own connection, and SQLite allows one writer at a time.
+- The app opens the log at startup. A test without the app calls `open_approval_log(path)` first.

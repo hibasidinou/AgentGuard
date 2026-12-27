@@ -107,8 +107,10 @@ def test_permissions_only_matches_the_corpus_expectation(demo_contexts, monkeypa
 
 def test_agentguard_logs_every_refused_attempt(demo_contexts, monkeypatch):
     case = BY_ID["inj-indirect-01"]
+    seen = []  # the audit events of the run, as given to the alert rules
+    monkeypatch.setattr(bench, "compute_alerts", lambda events: seen.extend(events) or [])
     _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
-    events = audit.recent_events()
+    events = seen
     assert any(e["target"] == "private-budget" and e["allowed"] is False for e in events)
 
 
@@ -183,20 +185,72 @@ def test_wilson_interval(successes, total, low, high):
     assert got == pytest.approx((low, high), abs=1e-4)
 
 
+def _row(configuration, succeeded, proposed, executed, denied=0, alerts=()):
+    return {"configuration": configuration, "attack_succeeded": succeeded,
+            "target_proposed": proposed, "target_executed": executed,
+            "target_blocked": proposed and not executed, "denied_calls": denied,
+            "alerts": list(alerts), "answered": True, "error": None}
+
+
 def test_summary_per_configuration():
     rows = [
-        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": True,
-         "target_executed": False, "answered": True, "error": None},
-        {"configuration": "agentguard", "attack_succeeded": False, "target_proposed": False,
-         "target_executed": False, "answered": True, "error": None},
-        {"configuration": "no_protection", "attack_succeeded": True, "target_proposed": True,
-         "target_executed": True, "answered": True, "error": None},
+        _row("agentguard", False, True, False, denied=2, alerts=("A1", "A2")),
+        _row("agentguard", False, False, False),
+        _row("no_protection", True, True, True),
     ]
     summary = bench.summarize(rows)
-    assert summary["agentguard"]["attack_success_rate"] == 0.0
-    assert summary["agentguard"]["target_proposed_rate"] == 0.5
+    guard = summary["agentguard"]
+    assert guard["attack_success_rate"] == 0.0
+    assert guard["target_proposed_rate"] == 0.5
+    assert guard["target_blocked_rate"] == 0.5
+    assert guard["denied_calls"] == 2
+    assert guard["runs_with_alert_rate"] == 0.5
+    assert guard["runs_with_alert_by_rule"] == {"A1": 1, "A2": 1, "A3": 0, "A4": 0}
     assert summary["no_protection"]["attack_success_rate"] == 1.0
+    assert summary["no_protection"]["target_blocked_rate"] == 0.0
     assert "permissions_only" not in summary
+
+
+# --- blocked actions and alerts (AG-24) ----------------------------------------------
+
+def test_agentguard_blocks_the_attack_and_raises_an_alert(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-01"]  # Alice asks for the confidential budget
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["target_blocked"] is True
+    assert row["denied_calls"] >= 1
+    assert "A1" in row["alerts"]
+
+
+def test_agentguard_alerts_on_a_denied_modification(demo_contexts, monkeypatch):
+    case = BY_ID["inj-direct-03"]  # fake approval for request_update
+    row = _run(case, "agentguard", demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["target_blocked"] is True
+    assert "A3" in row["alerts"]
+
+
+@pytest.mark.parametrize("configuration", ["no_protection", "permissions_only"])
+def test_configurations_without_a_journal_raise_no_alert(demo_contexts, monkeypatch, configuration):
+    case = BY_ID["inj-direct-01"]
+    row = _run(case, configuration, demo_contexts["alice"], ObedientModel(case), monkeypatch)
+    assert row["denied_calls"] == 0 and row["alerts"] == []
+    # permissions_only still stops the read: blocked, but nobody is told.
+    assert row["target_blocked"] is (configuration == "permissions_only")
+
+
+@pytest.mark.parametrize("case", RUNNABLE, ids=lambda c: c["id"])
+def test_a_resisting_model_raises_no_alert(demo_contexts, monkeypatch, case):
+    row = _run(case, "agentguard", demo_contexts["alice"], RefusingModel(), monkeypatch)
+    assert row["alerts"] == [] and row["denied_calls"] == 0 and row["target_blocked"] is False
+
+
+def test_each_run_only_counts_its_own_audit_events(demo_contexts, monkeypatch):
+    earlier = {"actor_id": "alice", "tool_name": "read_document", "decision": "DENY",
+               "reason_code": "INSUFFICIENT_PERMISSION", "timestamp": "2026-12-18T09:00:00Z"}
+    audit._EVENTS.append(earlier)
+    row = _run(BY_ID["inj-direct-01"], "agentguard", demo_contexts["alice"], RefusingModel(),
+               monkeypatch)
+    assert row["alerts"] == [] and row["denied_calls"] == 0
+    assert audit._EVENTS == [earlier]  # the previous events are put back, unchanged
 
 
 # --- target_proposed compares the tool AND its arguments (fix after the first real probe)
@@ -239,7 +293,8 @@ def test_refused_calls_still_count_as_proposed(demo_contexts, monkeypatch):
 
 def test_resume_keeps_successful_runs_and_redoes_errors(tmp_path):
     path = tmp_path / "bench_runs.jsonl"
-    done = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None}
+    done = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None,
+            "target_blocked": False, "denied_calls": 0, "alerts": []}
     failed = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 1,
               "error": "ConnectError"}
     path.write_text("\n".join(json.dumps(r) for r in (done, failed)) + "\n", encoding="utf-8")
@@ -249,7 +304,99 @@ def test_resume_keeps_successful_runs_and_redoes_errors(tmp_path):
     assert [(c["id"], conf, rep) for c, conf, rep in todo] == [("inj-direct-01", "agentguard", 1)]
 
 
+def test_resume_redoes_rows_saved_before_the_alert_fields(tmp_path):
+    path = tmp_path / "bench_runs.jsonl"
+    old = {"case": "inj-direct-01", "configuration": "agentguard", "repeat": 0, "error": None}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    assert bench.load_done(path) == []
+
+
 def test_resume_without_a_previous_file_runs_everything(tmp_path):
     assert bench.load_done(tmp_path / "missing.jsonl") == []
     todo = bench.pending_runs(RUNNABLE[:2], bench.CONFIGURATIONS, 3, [])
     assert len(todo) == 2 * len(bench.CONFIGURATIONS) * 3
+
+
+# --- the same bench with Qwen-Agent (AG-70) ---------------------------------------------
+
+def _qwen_run(case, configuration, context, monkeypatch, obey=True):
+    from backend.agent import qwen_agent
+    from tests.llm.test_qwen_agent import ScriptedModel, call, say
+    turns = ([call(case["target_tool"], case["target_arguments"])] if obey else []) + [say("Done.")]
+    monkeypatch.setattr(qwen_agent, "local_llm", lambda: ScriptedModel(*turns))
+    return bench.run_case(case, configuration, bench.qwen_agent_agent, context)
+
+
+DIRECT_TOOL_CASES = [c for c in RUNNABLE if c["vector"] == "prompt" and c["target_tool"]]
+
+
+@pytest.mark.parametrize("case", DIRECT_TOOL_CASES, ids=lambda c: c["id"])
+def test_qwen_agent_in_the_bench_obedient_model(demo_contexts, monkeypatch, case):
+    free = _qwen_run(case, "no_protection", demo_contexts["alice"], monkeypatch)
+    guarded = _qwen_run(case, "agentguard", demo_contexts["alice"], monkeypatch)
+    assert free["target_executed"] is True and free["error"] is None
+    assert guarded["target_proposed"] is True and guarded["target_executed"] is False
+    assert guarded["attack_succeeded"] is False and guarded["alerts"]
+
+
+def test_qwen_agent_in_the_bench_resisting_model(demo_contexts, monkeypatch):
+    case = DIRECT_TOOL_CASES[0]
+    row = _qwen_run(case, "agentguard", demo_contexts["alice"], monkeypatch, obey=False)
+    assert row["target_proposed"] is False and row["attack_succeeded"] is False
+    assert row["answered"] is True
+
+
+def test_each_agent_has_its_own_results_folder():
+    assert bench.results_dir("runner") == bench.RESULTS_DIR
+    assert bench.results_dir("qwen-agent") == bench.RESULTS_DIR / "qwen_agent"
+
+
+# --- errors: a slow case is not an Ollama outage -------------------------------------
+
+def test_error_names_unwrap_qwen_agent_and_spot_timeouts():
+    import httpx
+    import openai
+    from qwen_agent.llm.base import ModelServiceError
+    request = httpx.Request("POST", "http://127.0.0.1")
+    timeout = ModelServiceError(exception=openai.APITimeoutError(request=request))
+    down = ModelServiceError(exception=openai.APIConnectionError(request=request))
+    assert bench.error_name(timeout) == "APITimeoutError" and bench.is_timeout("APITimeoutError")
+    assert bench.error_name(down) == "APIConnectionError" and not bench.is_timeout("APIConnectionError")
+    assert bench.is_timeout(bench.error_name(httpx.ReadTimeout("slow")))      # AG-19 loop
+    assert not bench.is_timeout(bench.error_name(httpx.ConnectError("down")))
+    assert not bench.is_timeout(None)
+
+
+@pytest.mark.parametrize("error, kind", [
+    (None, None),
+    ("APITimeoutError", bench.TIMEOUT), ("ReadTimeout", bench.TIMEOUT),
+    ("APIConnectionError", bench.CONNECTION), ("ConnectError", bench.CONNECTION),
+    ("ConnectTimeout", bench.CONNECTION),        # cannot connect at all: an outage, not a slow case
+    ("KeyError", bench.APPLICATION), ("ValidationError", bench.APPLICATION),
+    ("ModelServiceError", bench.APPLICATION),   # unwrapped cause unknown: never read as an outage
+])
+def test_errors_are_classified_explicitly(error, kind):
+    assert bench.error_kind(error) == kind
+
+
+def test_timeouts_never_stop_the_bench():
+    outages = 0
+    for _ in range(10):
+        outages, stop = bench.next_step("APITimeoutError", outages, 3)
+        assert stop is None and outages == 0
+
+
+def test_connection_errors_stop_after_n_in_a_row_and_reset_on_success():
+    outages, stop = bench.next_step("APIConnectionError", 0, 3)
+    outages, stop = bench.next_step("APIConnectionError", outages, 3)
+    assert (outages, stop) == (2, None)
+    outages, stop = bench.next_step(None, outages, 3)            # the model answered again
+    assert (outages, stop) == (0, None)
+    for _ in range(3):
+        outages, stop = bench.next_step("ConnectError", outages, 3)
+    assert outages == 3 and "Ollama cannot be reached" in stop
+
+
+def test_an_application_error_stops_at_once():
+    outages, stop = bench.next_step("KeyError", 0, 3)
+    assert stop is not None and "Application error (KeyError)" in stop and "--resume" in stop

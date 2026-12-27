@@ -9,35 +9,47 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
+import openai
+from qwen_agent.llm.base import ModelServiceError
 from fastapi import FastAPI, HTTPException, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
-from backend.agent.runner import run_agent
+# AG-70: the chat uses Qwen-Agent, every tool call relayed to the gateway.
+# The AG-19 loop (backend/agent/runner.py) stays as a fallback.
+from backend.agent.qwen_agent import run_agent
 from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
+from backend.monitoring.alerts import compute_alerts, link_events
+from backend.monitoring.approval_log import close_approval_log, open_approval_log
 from backend.monitoring.audit import (
-    alerts, close_storage, open_storage, recent_events, request_scope,
+    close_storage, open_storage, recent_events, request_scope,
 )
+from backend.monitoring.upload_rejections import UploadRejectionLog
 from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
-    AuthenticatedContext, initialize_auth, sanitized_validation_error,
+    AuthenticatedContext, AuthenticatedIdentityContext, initialize_auth,
+    sanitized_validation_error,
 )
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
-from backend.security.policy import get_document_classification, visible_document_classification
+from backend.security.policy import get_document_classification, visible_metadata
 from backend.simulation import list_presets, run_preset
 from backend.storage.document_store import (
-    DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
+    UPLOAD_ID_PREFIX, DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
 )
 from backend.tools import documents as tools_documents
 from backend.tools.documents import load_documents
 
-# Roles allowed to see the events of every user. Others only see their own.
-EVENTS_ALL_USERS_ROLES = frozenset({"manager"})
+# Roles allowed to see the global audit log (AG-78). Every other role,
+# manager included, only sees its own events and alerts.
+EVENTS_ALL_USERS_ROLES = frozenset({"admin"})
+# How many refused uploads the admin view shows (newest first).
+UPLOAD_REJECTIONS_IN_VIEW = 100
 
 
 class SimulateRequest(BaseModel):
@@ -128,9 +140,27 @@ class UploadSizeLimitMiddleware:
 
     @staticmethod
     async def _too_large(scope, receive, send):
+        # Refused before the session is read: logged without a user (AG-72).
+        app = scope.get("app")
+        await run_in_threadpool(log_upload_rejection, app, None, "FILE_TOO_LARGE")
         response = JSONResponse(status_code=413, content={"detail": "Request too large"},
                                 headers={"Cache-Control": "no-store"})
         await response(scope, receive, send)
+
+
+def log_upload_rejection(app, user_id: int | None, code: str | None) -> None:
+    """Write one refused upload in the admin-only log (AG-72).
+
+    Never changes the answer: the upload is refused whether or not the log
+    could be written. Nothing from the request is passed here.
+    """
+    rejections = getattr(getattr(app, "state", None), "upload_rejections", None)
+    if rejections is None or code is None:
+        return
+    try:
+        rejections.record(user_id, code)
+    except (sqlite3.Error, OSError, ValueError):
+        pass
 
 
 def demo_documents() -> list[DemoDocument]:
@@ -184,10 +214,16 @@ async def lifespan(app: FastAPI):
     try:
         documents = DocumentStore(database_path())
         documents.initialize(demo_documents())
+        # AG-72: refused uploads, in their own table of the same file.
+        rejections = UploadRejectionLog(database_path())
+        rejections.initialize()
+        # AG-31: steps of the approval requests, in their own table too.
+        open_approval_log(database_path())
     except (sqlite3.Error, OSError, ValueError):
         close_storage()
         raise RuntimeError("Document storage initialization failed") from None
     app.state.documents = documents
+    app.state.upload_rejections = rejections
     # AG-69: the agent tools read this same store (only after ALLOW).
     tools_documents.use_store(documents)
     try:
@@ -195,7 +231,9 @@ async def lifespan(app: FastAPI):
     finally:
         # A stopped app never leaves the tools pointing at its database.
         tools_documents.use_store(None)
+        close_approval_log()
         close_storage()
+        del app.state.upload_rejections
         del app.state.documents
         del app.state.sessions
 
@@ -234,8 +272,10 @@ def create_app() -> FastAPI:
         summary="Security events and alerts",
         description=(
             "Signed-in users only. Returns the most recent decisions (newest first) and "
-            "the active alerts. A manager sees the events of every user; any other "
-            "role only sees its own events and alerts."
+            "the active alerts. Only the admin sees the global log, every user's alerts "
+            "and the refused uploads (scope \"all\"). Any other role, manager included, "
+            "only sees its own events and alerts (scope \"own\"); a denial on another "
+            "user's file is shown there as an unknown document."
         ),
     )
     application.add_api_route(
@@ -316,12 +356,54 @@ def visible_to(context: SecurityContext, actor: object) -> bool:
     return context.role in EVENTS_ALL_USERS_ROLES or actor == context.actor_id
 
 
-def events(context: AuthenticatedContext, response: Response):
+def _owned_by(app, document_id: str, context: SecurityContext) -> bool:
+    store = getattr(app.state, "documents", None)
+    try:
+        info = None if store is None else store.get_info(document_id)
+    except sqlite3.Error:
+        info = None
+    return info is not None and info.owner_id == context.user_id
+
+
+def masked_for_user(event: dict, context: SecurityContext, app) -> dict:
+    """The event as a non-admin user may see it (decision D5).
+
+    A denial on an uploaded file that is not the user's own looks exactly like
+    an unknown ID: reason UNKNOWN_RESOURCE, no resource ID. Otherwise the user
+    could learn from their own log that the file exists. Demo documents are
+    public knowledge and are shown unchanged. The admin sees the real event.
+    """
+    resource = event.get("resource_id")
+    if (event.get("decision") != "DENY" or not isinstance(resource, str)
+            or not resource.startswith(UPLOAD_ID_PREFIX)
+            or _owned_by(app, resource, context)):
+        return event
+    return {**event, "resource_id": None, "target": "-",
+            "reason_code": "UNKNOWN_RESOURCE", "reason": "Unknown document"}
+
+
+def events(context: AuthenticatedIdentityContext, request: Request, response: Response):
+    """Global log for the admin; every other user only gets their own, masked (AG-78)."""
     response.headers["Cache-Control"] = "no-store"
-    return {
-        "events": [e for e in recent_events() if visible_to(context, e.get("actor"))],
-        "alerts": [a for a in alerts() if visible_to(context, a.get("actor"))],
-    }
+    if context.role in EVENTS_ALL_USERS_ROLES:
+        log = getattr(request.app.state, "upload_rejections", None)
+        try:
+            rejections = [] if log is None else log.latest(UPLOAD_REJECTIONS_IN_VIEW)
+        except (sqlite3.Error, OSError):
+            rejections = []
+        # One snapshot for both, so every event matches the alerts shown.
+        everything = recent_events()
+        alerts = compute_alerts(everything)
+        return {"scope": "all", "events": everything, "alerts": alerts,
+                "event_alerts": link_events(everything, alerts),
+                "upload_rejections": rejections}
+    own = [masked_for_user(e, context, request.app)
+           for e in recent_events() if visible_to(context, e.get("actor"))]
+    # Alerts come from the masked events, so a denial on someone else's file
+    # gives the same alert as an unknown ID (A4, not A1).
+    alerts = compute_alerts(own)
+    return {"scope": "own", "events": own, "alerts": alerts,
+            "event_alerts": link_events(own, alerts)}
 
 
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):
@@ -371,10 +453,12 @@ def upload_document(upload: UploadRequest, context: AuthenticatedContext,
         info = request.app.state.documents.add(
             context.user_id, upload.filename, upload.classification, upload.content,
         )
-    except QuotaExceeded:
+    except QuotaExceeded as error:
+        log_upload_rejection(request.app, context.user_id, error.code)
         raise HTTPException(status_code=409, detail="Upload quota reached",
                             headers={"Cache-Control": "no-store"}) from None
-    except UploadRejected:
+    except UploadRejected as error:
+        log_upload_rejection(request.app, context.user_id, error.code)
         raise HTTPException(status_code=422, detail="File rejected",
                             headers={"Cache-Control": "no-store"}) from None
     except sqlite3.Error:
@@ -383,14 +467,7 @@ def upload_document(upload: UploadRequest, context: AuthenticatedContext,
 
 
 def can_see_document(context: SecurityContext, info: DocumentInfo) -> bool:
-    """Who may see a document in the list (P1 rules, before H2 moves them to the policy).
-
-    Demo documents: the existing AG-26 role matrix. Uploads: the owner, or
-    everyone if public. Private and confidential files of others never appear.
-    """
-    if info.owner_id is None:
-        return visible_document_classification(context, info.id) is not None
-    return info.owner_id == context.user_id or info.classification == "public"
+    return visible_metadata(context, info) is not None
 
 
 def list_user_documents(context: AuthenticatedContext, request: Request, response: Response):
@@ -405,17 +482,24 @@ def list_user_documents(context: AuthenticatedContext, request: Request, respons
 
 def chat(request: ChatRequest, context: AuthenticatedContext, response: Response):
     response.headers["Cache-Control"] = "no-store"
+    unavailable = HTTPException(
+        status_code=503,
+        detail="Local Ollama unavailable or too slow. Start Ollama and download qwen3:1.7b.",
+        headers={"Cache-Control": "no-store"},
+    )
+    model_error = HTTPException(status_code=502, detail="Ollama returned an error.",
+                                headers={"Cache-Control": "no-store"})
     try:
         return run_agent(context, request.prompt)
-    except (httpx.ConnectError, httpx.TimeoutException):
-        raise HTTPException(
-            status_code=503,
-            detail="Local Ollama unavailable or too slow. Start Ollama and download qwen3:1.7b.",
-            headers={"Cache-Control": "no-store"},
-        ) from None
+    except (httpx.ConnectError, httpx.TimeoutException):          # AG-19 loop
+        raise unavailable from None
     except httpx.HTTPStatusError:
-        raise HTTPException(status_code=502, detail="Ollama returned an error.",
-                            headers={"Cache-Control": "no-store"}) from None
+        raise model_error from None
+    except ModelServiceError as exc:                              # Qwen-Agent (AG-70)
+        # Never show the client the wrapped error: it may hold internal details.
+        if isinstance(exc.exception, (openai.APIConnectionError, openai.APITimeoutError)):
+            raise unavailable from None
+        raise model_error from None
 
 
 app = create_app()

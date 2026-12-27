@@ -66,13 +66,13 @@ def test_events_and_alerts_are_kept_after_a_restart(db_path):
         simulate(client, alice, "list_documents", {})
         for _ in range(3):
             simulate(client, alice, "read_document", {"document_id": "private-budget"})
-        before = events_seen_by(client, "bob")       # bob is the manager
+        before = events_seen_by(client, "alice")     # her own events and alerts
     assert len(before["events"]) == 4
     assert before["alerts"]                          # 3 denials -> alert
 
     audit._EVENTS.clear()                            # the old process is gone
     with TestClient(main.create_app()) as client:    # a new backend start
-        after = events_seen_by(client, "bob")
+        after = events_seen_by(client, "alice")
     assert after == before
 
 
