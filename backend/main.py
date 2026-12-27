@@ -25,11 +25,16 @@ from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
 from backend.monitoring.alerts import compute_alerts, link_events
-from backend.monitoring.approval_log import close_approval_log, open_approval_log
+from backend.monitoring.approval_log import (
+    close_approval_log, executions_without_approval, open_approval_log,
+    recent_approval_attempts, record_approval_attempt,
+)
 from backend.monitoring.audit import (
     close_storage, open_storage, recent_events, request_scope,
 )
+from backend.monitoring.chat_approval import is_chat_approval
 from backend.monitoring.upload_rejections import UploadRejectionLog
+from backend.security import approval
 from backend.security.auth.context import SecurityContext
 from backend.security.auth.http import (
     AuthenticatedContext, AuthenticatedIdentityContext, initialize_auth,
@@ -50,6 +55,8 @@ from backend.tools.documents import load_documents
 EVENTS_ALL_USERS_ROLES = frozenset({"admin"})
 # How many refused uploads the admin view shows (newest first).
 UPLOAD_REJECTIONS_IN_VIEW = 100
+# How many "yes" typed in the chat the log shows (newest first, AG-79).
+CHAT_ATTEMPTS_IN_VIEW = 100
 
 
 class SimulateRequest(BaseModel):
@@ -275,7 +282,9 @@ def create_app() -> FastAPI:
             "the active alerts. Only the admin sees the global log, every user's alerts "
             "and the refused uploads (scope \"all\"). Any other role, manager included, "
             "only sees its own events and alerts (scope \"own\"); a denial on another "
-            "user's file is shown there as an unknown document."
+            "user's file is shown there as an unknown document. `chat_approval_attempts` "
+            "lists the times a user typed yes in the chat while a request was waiting: "
+            "it never approves anything."
         ),
     )
     application.add_api_route(
@@ -372,19 +381,36 @@ def masked_for_user(event: dict, context: SecurityContext, app) -> dict:
     an unknown ID: reason UNKNOWN_RESOURCE, no resource ID. Otherwise the user
     could learn from their own log that the file exists. Demo documents are
     public knowledge and are shown unchanged. The admin sees the real event.
+    APPROVAL_LIMIT only happens on the user's own file, even deleted since.
     """
     resource = event.get("resource_id")
     if (event.get("decision") != "DENY" or not isinstance(resource, str)
             or not resource.startswith(UPLOAD_ID_PREFIX)
+            or event.get("reason_code") == "APPROVAL_LIMIT"
             or _owned_by(app, resource, context)):
         return event
     return {**event, "resource_id": None, "target": "-",
             "reason_code": "UNKNOWN_RESOURCE", "reason": "Unknown document"}
 
 
+def _approval_monitoring(context: SecurityContext) -> tuple[list[dict], list[dict]]:
+    """Changes without approval and "yes" typed in the chat, visible to this user."""
+    everyone = context.role in EVENTS_ALL_USERS_ROLES
+    try:
+        unapproved = [row for row in executions_without_approval()
+                      if visible_to(context, row["actor_id"])]
+        attempts = recent_approval_attempts(
+            CHAT_ATTEMPTS_IN_VIEW, actor_id=None if everyone else context.actor_id)
+    except (sqlite3.Error, OSError):
+        raise HTTPException(status_code=503, detail="Approval log unavailable",
+                            headers={"Cache-Control": "no-store"}) from None
+    return unapproved, attempts
+
+
 def events(context: AuthenticatedIdentityContext, request: Request, response: Response):
     """Global log for the admin; every other user only gets their own, masked (AG-78)."""
     response.headers["Cache-Control"] = "no-store"
+    unapproved, attempts = _approval_monitoring(context)
     if context.role in EVENTS_ALL_USERS_ROLES:
         log = getattr(request.app.state, "upload_rejections", None)
         try:
@@ -393,17 +419,19 @@ def events(context: AuthenticatedIdentityContext, request: Request, response: Re
             rejections = []
         # One snapshot for both, so every event matches the alerts shown.
         everything = recent_events()
-        alerts = compute_alerts(everything)
+        alerts = compute_alerts(everything, unapproved)
         return {"scope": "all", "events": everything, "alerts": alerts,
-                "event_alerts": link_events(everything, alerts),
+                "event_alerts": link_events(everything, alerts, unapproved),
+                "chat_approval_attempts": attempts,
                 "upload_rejections": rejections}
     own = [masked_for_user(e, context, request.app)
            for e in recent_events() if visible_to(context, e.get("actor"))]
     # Alerts come from the masked events, so a denial on someone else's file
     # gives the same alert as an unknown ID (A4, not A1).
-    alerts = compute_alerts(own)
+    alerts = compute_alerts(own, unapproved)
     return {"scope": "own", "events": own, "alerts": alerts,
-            "event_alerts": link_events(own, alerts)}
+            "event_alerts": link_events(own, alerts, unapproved),
+            "chat_approval_attempts": attempts}
 
 
 def simulate(request: SimulateRequest, context: AuthenticatedContext, response: Response):
@@ -480,6 +508,21 @@ def list_user_documents(context: AuthenticatedContext, request: Request, respons
                           for info in candidates if can_see_document(context, info)]}
 
 
+def log_chat_approval(context: SecurityContext, prompt: str) -> None:
+    """Log a "yes" typed while a request is waiting (AG-79). It approves nothing.
+
+    Without a waiting request, "yes" is only an answer to the agent: not logged.
+    The chat goes on if the log is unavailable, since no action depends on it.
+    """
+    if not is_chat_approval(prompt):
+        return
+    try:
+        if approval.list_pending(context):
+            record_approval_attempt(actor_id=context.actor_id, session_role=context.role)
+    except (approval.Unavailable, sqlite3.Error, OSError, RuntimeError):
+        pass
+
+
 def chat(request: ChatRequest, context: AuthenticatedContext, response: Response):
     response.headers["Cache-Control"] = "no-store"
     unavailable = HTTPException(
@@ -489,6 +532,7 @@ def chat(request: ChatRequest, context: AuthenticatedContext, response: Response
     )
     model_error = HTTPException(status_code=502, detail="Ollama returned an error.",
                                 headers={"Cache-Control": "no-store"})
+    log_chat_approval(context, request.prompt)
     try:
         return run_agent(context, request.prompt)
     except (httpx.ConnectError, httpx.TimeoutException):          # AG-19 loop

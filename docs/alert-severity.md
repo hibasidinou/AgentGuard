@@ -1,8 +1,8 @@
 # Alert severity and priority levels (AG-39)
 
 Code: `backend/monitoring/severity.py`, thresholds in `backend/config.py`,
-tests in `tests/monitoring/test_severity.py`. Rules A1 to A4 themselves:
-`backend/monitoring/alerts.py` (AG-38).
+tests in `tests/monitoring/test_severity.py`. Rules A1 to A5 themselves:
+`backend/monitoring/alerts.py` (AG-38, AG-79).
 
 ## What each alert carries
 
@@ -22,9 +22,13 @@ Levels, from lowest to highest: `low`, `medium`, `high`, `critical`.
 | A2 repeated denials (≥ 3 in 120 s) | medium | high | critical | critical |
 | A3 sensitive modification | high | critical | critical | critical |
 | A4 abnormal call | medium | high | high | high |
+| A5 approval fatigue (≥ 5 requests in 10 min, or limit reached) | low | medium | high | high |
+
+Exception: A3 is **critical at once** when a change really ran without a valid
+approval (AG-79).
 
 `count` is the number of matching events of one user among the newest 500
-events (for A2: the biggest group that fits in the 120 s window).
+events (for A2 and A5: the biggest group that fits in the time window).
 
 ## Why these levels
 
@@ -45,16 +49,23 @@ events (for A2: the biggest group that fits in the 120 s window).
   ID or wrong arguments is often a model mistake, and no protected data is
   touched. Many of them still suggest probing (guessing tool names or IDs),
   hence high, but not critical without a refused access.
+- **A5 starts low.** An approval request is normal, and nothing was refused or
+  leaked. But a person asked again and again ends up accepting without reading
+  (OWASP agentic threats, human-agent trust exploitation), so the level rises
+  with the number of requests. It stops at high: each action was still shown to
+  the user. 10 minutes is the lifetime of a request, and 5 is above the limit
+  of 3 pending requests, so it only counts users who keep receiving new ones.
+- **A change without approval is critical at once.** The other alerts are about
+  attempts that were stopped. This one means a control was bypassed.
 - **Repeats raise the level** because one refusal can be an accident, while
   five or ten of the same kind by the same user are a deliberate pattern.
   5 and 10 are round numbers above the A2 trigger (3), chosen for the demo;
   they are settings, not measured values, and the evaluation (AG-50) can
   revisit them.
-- **`low` is not used by A1 to A4.** It is kept for rules that only inform
-  (for example the approval rules of AG-79).
 
 ## What the level never uses
 
-The level depends only on the rule and the count. It never reads a document
+The level depends only on the rule, the count and, for A3, whether the change
+ran without approval. It never reads a document
 ID, name or classification, so an alert's level reveals nothing more than the
 alert itself (decision D5 of `docs/contrat-documents.md`).

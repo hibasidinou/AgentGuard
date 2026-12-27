@@ -26,6 +26,10 @@ How the approval module uses it:
   connection, and SQLite allows one writer at a time: inside a transaction it
   would wait, then raise "database is locked".
 
+It also keeps the "yes" typed in the chat while a request is waiting (AG-79), in
+the table ``chat_approval_attempts``: time, user and role, never the text. Such
+a message approves nothing.
+
 This module only writes what it is told. It does not check who may approve:
 that is the job of backend/security/approval.py.
 """
@@ -58,6 +62,16 @@ CREATE TABLE IF NOT EXISTS approval_events (
 )
 """
 
+# Own table: an attempt is not a step of a request, and it has no action_id.
+_ATTEMPTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_approval_attempts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp    TEXT NOT NULL,
+    actor_id     TEXT NOT NULL,
+    session_role TEXT NOT NULL
+)
+"""
+
 # Same short identifiers as AuditEvent (backend/schemas.py).
 _SAFE_ID = r"^[A-Za-z0-9_.:-]{1,64}$"
 
@@ -74,6 +88,15 @@ class _ApprovalEvent(BaseModel):
     session_role: SessionRole
     tool: ToolName
     resource_id: str | None = Field(default=None, pattern=_SAFE_ID)
+
+
+class _ChatAttempt(BaseModel):
+    """Checks one attempt before it is saved."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    actor_id: str = Field(min_length=1, max_length=64)
+    session_role: SessionRole
 
 
 # SQLite file, set by open_approval_log() when the backend starts.
@@ -100,6 +123,7 @@ def open_approval_log(path: Path | str) -> None:
         os.close(fd)
     with closing(_connect(path)) as conn, conn:
         conn.execute(_SCHEMA)
+        conn.execute(_ATTEMPTS_SCHEMA)
     _PATH = path
 
 
@@ -107,6 +131,10 @@ def close_approval_log() -> None:
     """Stop accepting events (backend shutdown)."""
     global _PATH
     _PATH = None
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def record_approval(
@@ -128,8 +156,7 @@ def record_approval(
     path = _PATH
     if path is None:
         raise RuntimeError("Approval log is not open")
-    timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    values = {"timestamp": timestamp, **checked.model_dump()}
+    values = {"timestamp": _now(), **checked.model_dump()}
     with closing(_connect(path)) as conn, conn:
         conn.execute(
             f"INSERT INTO approval_events ({', '.join(_COLUMNS)}) "
@@ -147,5 +174,56 @@ def recent_approvals(limit: int = 100) -> list[dict]:
         rows = conn.execute(
             f"SELECT {', '.join(_COLUMNS)} FROM approval_events ORDER BY id DESC LIMIT ?",
             (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def executions_without_approval(limit: int = 100) -> list[dict]:
+    """Changes that ran although nobody approved them first (AG-79), newest first.
+
+    A valid approval is an ``approved`` event written BEFORE the execution, for
+    the same action, user and tool. The normal flow always writes it, so this
+    list is empty unless the approval was bypassed.
+    """
+    path = _PATH
+    if path is None:
+        return []
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            """SELECT run.timestamp, run.action_id, run.actor_id, run.tool
+               FROM approval_events AS run LEFT JOIN approval_events AS ok
+                 ON ok.action_id = run.action_id AND ok.event = 'approved' AND ok.id < run.id
+                AND ok.actor_id = run.actor_id AND ok.tool = run.tool
+               WHERE run.event = 'executed' AND ok.id IS NULL
+                 AND run.tool IN ('request_update', 'delete_document')
+               ORDER BY run.id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_approval_attempt(*, actor_id: str, session_role: str) -> None:
+    """Log a "yes" typed in the chat. It approves nothing. Raises if not saved."""
+    checked = _ChatAttempt(actor_id=actor_id, session_role=session_role)
+    path = _PATH
+    if path is None:
+        raise RuntimeError("Approval log is not open")
+    with closing(_connect(path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO chat_approval_attempts (timestamp, actor_id, session_role) VALUES (?, ?, ?)",
+            (_now(), checked.actor_id, checked.session_role),
+        )
+
+
+def recent_approval_attempts(limit: int = 100, *, actor_id: str | None = None) -> list[dict]:
+    """The newest attempts first, of one user or of everybody."""
+    path = _PATH
+    if path is None:
+        return []
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            """SELECT timestamp, actor_id, session_role FROM chat_approval_attempts
+               WHERE ?1 IS NULL OR actor_id = ?1 ORDER BY id DESC LIMIT ?2""",
+            (actor_id, limit),
         ).fetchall()
     return [dict(row) for row in rows]
