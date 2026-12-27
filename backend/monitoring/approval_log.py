@@ -124,6 +124,8 @@ def open_approval_log(path: Path | str) -> None:
     with closing(_connect(path)) as conn, conn:
         conn.execute(_SCHEMA)
         conn.execute(_ATTEMPTS_SCHEMA)
+        # The A3 check looks up every execution by its action.
+        conn.execute("CREATE INDEX IF NOT EXISTS approval_events_action ON approval_events(action_id)")
     _PATH = path
 
 
@@ -182,8 +184,10 @@ def executions_without_approval(limit: int = 100) -> list[dict]:
     """Changes that ran although nobody approved them first (AG-79), newest first.
 
     A valid approval is an ``approved`` event written BEFORE the execution, for
-    the same action, user and tool. The normal flow always writes it, so this
-    list is empty unless the approval was bypassed.
+    the same action, user, role, tool and resource. It is used only once: if the
+    action already ended (executed, failed, rejected or expired), a new execution
+    is a replay. The normal flow respects both, so this list is empty unless the
+    approval was bypassed.
     """
     path = _PATH
     if path is None:
@@ -191,11 +195,19 @@ def executions_without_approval(limit: int = 100) -> list[dict]:
     with closing(_connect(path)) as conn:
         rows = conn.execute(
             """SELECT run.timestamp, run.action_id, run.actor_id, run.tool
-               FROM approval_events AS run LEFT JOIN approval_events AS ok
-                 ON ok.action_id = run.action_id AND ok.event = 'approved' AND ok.id < run.id
-                AND ok.actor_id = run.actor_id AND ok.tool = run.tool
-               WHERE run.event = 'executed' AND ok.id IS NULL
+               FROM approval_events AS run
+               WHERE run.event = 'executed'
                  AND run.tool IN ('request_update', 'delete_document')
+                 AND (NOT EXISTS (
+                        SELECT 1 FROM approval_events AS ok
+                        WHERE ok.action_id = run.action_id AND ok.event = 'approved'
+                          AND ok.id < run.id AND ok.actor_id = run.actor_id
+                          AND ok.session_role = run.session_role AND ok.tool = run.tool
+                          AND ok.resource_id IS run.resource_id)
+                      OR EXISTS (
+                        SELECT 1 FROM approval_events AS ended
+                        WHERE ended.action_id = run.action_id AND ended.id < run.id
+                          AND ended.event IN ('executed', 'failed', 'rejected', 'expired')))
                ORDER BY run.id DESC LIMIT ?""",
             (limit,),
         ).fetchall()

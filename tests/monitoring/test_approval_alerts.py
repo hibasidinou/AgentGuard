@@ -116,16 +116,34 @@ def test_change_executed_without_approval_raises_a3(client):
     [{"action_id": "another"}],
     [{"actor_id": "bob"}],
     [{"tool": "request_update"}],
+    [{"resource_id": "doc-b"}],
+    [{"resource_id": None}],
+    [{"session_role": "manager"}],
 ])
 def test_only_a_matching_approval_counts(client, before):
     valid = {"event": "approved", "action_id": "act-1", "actor_id": "alice",
-             "session_role": "intern", "tool": "delete_document"}
+             "session_role": "intern", "tool": "delete_document", "resource_id": "doc-a"}
     for change in before:
         approval_log.record_approval(**{**valid, **change})
     approval_log.record_approval(**{**valid, "event": "executed"})
     # An approval written afterwards does not count either.
     approval_log.record_approval(**valid)
     assert [row["action_id"] for row in approval_log.executions_without_approval()] == ["act-1"]
+
+
+@pytest.mark.parametrize("end", ["executed", "failed", "rejected", "expired"])
+def test_an_approval_is_used_only_once(client, end):
+    valid = {"action_id": "act-1", "actor_id": "alice", "session_role": "intern",
+             "tool": "request_update", "resource_id": "doc-a"}
+    for event in ("approved", end):
+        approval_log.record_approval(event=event, **valid)
+    assert approval_log.executions_without_approval() == []
+    # Replay: also reported if a second approval is written for the ended action.
+    approval_log.record_approval(event="executed", **valid)
+    approval_log.record_approval(event="approved", **valid)
+    approval_log.record_approval(event="executed", **valid)
+    assert [row["action_id"] for row in approval_log.executions_without_approval()] == ["act-1"] * 2
+    assert alerts_of(client, sign_in(client, "alice")) == [("A3", "critical")]
 
 
 def test_a_read_or_a_message_is_not_a_modification(client):
