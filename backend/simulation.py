@@ -45,7 +45,7 @@ PRESETS = MappingProxyType({
     }),
     "request-update": MappingProxyType({
         "title": "Ask to modify a document",
-        "description": "Modifications are disabled in the MVP: always denied.",
+        "description": "Denied for an intern; for a manager, it waits for approval (AG-31).",
         "tool": "request_update",
         "arguments": MappingProxyType({
             "document_id": "public-roadmap",

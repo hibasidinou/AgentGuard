@@ -38,6 +38,7 @@ function setup(t, override = {}) {
       if (path === '/api/documents') return options.method === 'POST'
         ? json({ id: 'doc-1', filename: JSON.parse(options.body).filename, mine: true }, 201)
         : json({ documents: [] });
+      if (path === '/api/approvals') return json({ approvals: [] });
       if (path === '/api/chat' || path === '/api/simulate') return json({ ok: true });
       throw new Error('Unexpected path');
     },

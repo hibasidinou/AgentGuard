@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 # AG-70: the chat uses Qwen-Agent, every tool call relayed to the gateway.
 # The AG-19 loop (backend/agent/runner.py) stays as a fallback.
 from backend.agent.qwen_agent import run_agent
+from backend.approval_routes import router as approval_router
 from backend.config import (
     CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
@@ -260,6 +261,7 @@ def create_app() -> FastAPI:
     application.add_middleware(RequestIdMiddleware)
     application.add_exception_handler(RequestValidationError, sanitized_validation_error)
     application.include_router(auth_router)
+    application.include_router(approval_router)   # AG-43
     application.add_api_route(
         "/api/health", health, methods=["GET"], tags=["service"],
         response_model=HealthResponse,
@@ -286,7 +288,8 @@ def create_app() -> FastAPI:
             "Signed-in users only. Sends one tool call (`list_documents`, `read_document` "
             "or `request_update`) straight to the security rules, without Ollama. The "
             "decision is logged. Returns `ok: true` with the result, or `ok: false` "
-            "with the reason of the refusal."
+            "with the reason of the refusal, or with `status: pending` when the user "
+            "must approve the action first (`/api/approvals`)."
         ),
     )
     application.add_api_route(

@@ -3,14 +3,18 @@ import {
   AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, errorMessage, expiredMessage,
   networkMessage, uploadErrorMessage, validIdentity, validLogin,
 } from './api.js';
+import { DECISIONS, answerNotice } from './approvals.js';
 
 // Most recent messages kept on screen; older ones drop off (memory only).
 export const MAX_CONVERSATION = 50;
+// After an answer the next request moves up under the mouse: a double click must not answer it too.
+export const APPROVAL_LOCK_MS = 800;
 
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
     result: null, resultSource: null, events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
-    conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '' };
+    conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
+    approvals: [], approvalsError: '', approvalBusy: false, approvalLocked: false, approvalNotice: '', approvalContent: null };
 }
 
 export function createSessionController({ fetcher = (...args) => fetch(...args),
@@ -20,6 +24,8 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
   let session = null; // JWT stays private in this closure, never in storage or the snapshot.
   let expiryTimer = null;
   let eventRequest = null;
+  let approvalRequest = null;
+  let approvalLockTimer = null;
   const pending = new Set();
   const listeners = new Set();
 
@@ -33,9 +39,12 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     session = null;
     if (expiryTimer !== null) cancel(expiryTimer);
     expiryTimer = null;
+    if (approvalLockTimer !== null) cancel(approvalLockTimer);
+    approvalLockTimer = null;
     for (const controller of pending) controller.abort();
     pending.clear();
     eventRequest = null;
+    approvalRequest = null;
     publish(initial(status, notice));
     return generation;
   }
@@ -91,7 +100,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       armExpiry(version);
       void loadEvents();
       // The admin only audits: no documents for that account (AG-77).
-      if (identity.data.role !== 'admin') void loadDocuments();
+      if (identity.data.role !== 'admin') { void loadDocuments(); void loadApprovals(); }
     } catch {
       if (version !== generation) return;
       // A login may have succeeded while /me failed. Best effort revoke the
@@ -174,6 +183,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       if (current(version)) {
         update({ busy: false });
         void loadEvents();
+        void loadApprovals();   // the call may have created a request (AG-43)
       }
     }
   }
@@ -239,10 +249,76 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     }
   }
 
+  /** Requests waiting for this user's answer (AG-43). Only the newest refresh counts. */
+  async function loadApprovals() {
+    if (!checkExpiry()) return;
+    const version = generation;
+    const token = session.token;
+    approvalRequest?.abort();
+    const controller = new AbortController();
+    approvalRequest = controller;
+    try {
+      const response = await request('/api/approvals', { token, controller });
+      if (!current(version) || approvalRequest !== controller) return;
+      if (response.status === 401) { reset('anonymous', expiredMessage); return; }
+      if (!response.ok || !Array.isArray(response.data?.approvals)) {
+        update({ approvals: [], approvalsError: errorMessage(response.status) });
+        return;
+      }
+      update({ approvals: response.data.approvals, approvalsError: '' });
+    } catch {
+      if (current(version) && approvalRequest === controller) update({ approvals: [], approvalsError: networkMessage });
+    }
+  }
+
+  /** Block the buttons for a moment. Only this timer unlocks them, whatever is hidden or refreshed meanwhile. */
+  function lockApprovals(version) {
+    update({ approvalLocked: true });
+    approvalLockTimer = schedule(() => {
+      if (version !== generation) return;
+      approvalLockTimer = null;
+      update({ approvalLocked: false });
+    }, APPROVAL_LOCK_MS);
+  }
+
+  /** Accept or refuse one listed request. Only its ID is sent; never retried automatically. */
+  async function answerApproval(actionId, decision) {
+    if (!checkExpiry() || snapshot.approvalBusy || snapshot.approvalLocked || !DECISIONS.includes(decision)) return;
+    const item = snapshot.approvals.find(a => a.action_id === actionId);
+    if (!item) return;
+    const version = generation;
+    const token = session.token;
+    update({ approvalBusy: true, approvalNotice: '', approvalContent: null });
+    try {
+      const response = await request(`/api/approvals/${encodeURIComponent(actionId)}/${decision}`,
+        { method: 'POST', token, controller: new AbortController() });
+      if (!current(version)) return;
+      if (response.status === 401) { reset('anonymous', expiredMessage); return; }
+      // The content of a confidential file stays in memory until it is hidden, or logout.
+      const content = response.data?.content;
+      update({ approvalNotice: answerNotice(item.tool, response),
+        approvalContent: typeof content === 'string' ? content : null });
+    } catch {
+      if (current(version)) update({ approvalNotice: answerNotice(item.tool, { ok: false }) });
+    } finally {
+      if (current(version)) {
+        lockApprovals(version);
+        // Off the screen at once: an answered request cannot be answered again.
+        update({ approvalBusy: false, approvals: snapshot.approvals.filter(a => a.action_id !== actionId) });
+        void loadApprovals();
+        void loadDocuments();
+        void loadEvents();
+      }
+    }
+  }
+
+  function hideApprovalContent() { update({ approvalContent: null, approvalNotice: '' }); }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     login, logout, loadEvents, loadDocuments, upload, chat, clearConversation, checkExpiry,
+    loadApprovals, answerApproval, hideApprovalContent,
     simulate: documentId => send('/api/simulate', { tool: 'read_document', arguments: { document_id: documentId } }),
     dispose: () => reset(),
   };
