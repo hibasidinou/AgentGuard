@@ -104,7 +104,8 @@ working during the migration.
 | `INVALID_ARGUMENTS` | Arguments are not an object, contain identity fields or fail validation |
 | `UNKNOWN_RESOURCE` | `document_id` is not registered |
 | `INSUFFICIENT_PERMISSION` | The role lacks the permission (for example intern → restricted document) |
-| `UPDATE_DISABLED` | `request_update` while modifications are disabled (current MVP, both roles) |
+| `UPDATE_DISABLED` | A modification without the document storage (offline tests): no approval is possible |
+| `APPROVAL_LIMIT` | The user already has 3 requests waiting for approval (AG-31) |
 | `APPROVAL_REQUIRED` | The call waits for human approval |
 | `POLICY_ERROR` | Unexpected error inside the policy: fail closed |
 
@@ -283,3 +284,22 @@ record_approval(*, event, action_id, actor_id, session_role, tool, resource_id=N
 - `executed` / `failed` come after the executor. If that write fails, the action already happened: never run it again.
 - Call it **outside** any open write transaction: it uses its own connection, and SQLite allows one writer at a time.
 - The app opens the log at startup. A test without the app calls `open_approval_log(path)` first.
+
+## 11. Approval routes (AG-43)
+
+`backend/approval_routes.py`, on top of `backend/security/approval.py` (AG-31), which makes every check. Document users only: `403` for the admin.
+
+| Route | Answer |
+|---|---|
+| `GET /api/approvals` | `{"approvals": [...]}`: the user's own pending requests |
+| `POST /api/approvals/{action_id}/approve` | `{"ok", "action_id", "status": "executed" or "failed", ...}` |
+| `POST /api/approvals/{action_id}/reject` | `{"ok": true, "action_id", "status": "rejected"}` |
+
+Each pending request has `action_id`, `tool`, `arguments`, `filename`, `requester_id`, `created_at`, `expires_at` (Unix seconds) and `status`. Everything comes from the server's record, never from the model's answer.
+
+- **Who approves:** the owner for an uploaded file, the manager for a demo document, the sender for a message.
+- **The client sends only the ID, in the path.** A body is ignored: the recorded action is run, not a new one.
+- **`404 Approval unavailable`:** same answer for an unknown, expired, already answered or foreign request.
+- **`503`:** storage or log failure. The action may already have happened, so it is never retried.
+- **Confidential read:** `content` is returned only in the answer to `approve`. The model never receives it.
+- All answers have `Cache-Control: no-store`.

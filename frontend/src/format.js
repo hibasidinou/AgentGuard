@@ -17,12 +17,14 @@ export function describeAction(action) {
     if (Array.isArray(result.documents)) return `${tool}: allowed (${plural(result.documents.length, 'document')} listed)`;
     return `${tool}${target}: allowed`;
   }
+  if (result.status === 'pending') return `${tool}: waiting for your approval (see below)`;
   return `${tool}: refused (${typeof result.error === 'string' ? result.error : 'no reason given'})`;
 }
 
 /** Result of a simulated tool call or of a failed request, as text. */
 export function describeResult(result) {
   if (!result) return '';
+  if (result.status === 'pending') return 'Waiting for your approval: nothing is done until you accept.';
   if (typeof result.error === 'string' && result.ok !== true) {
     return result.ok === false ? `Refused: ${result.error}` : result.error;
   }

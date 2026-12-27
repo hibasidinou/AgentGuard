@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
+import Approvals from './components/Approvals.jsx';
 import AuditLog from './components/AuditLog.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import DocumentsPanel from './components/DocumentsPanel.jsx';
@@ -49,6 +50,7 @@ function Dashboard({ controller, state }) {
     <>
       {identity}
       <ChatPanel controller={controller} state={state} />
+      <Approvals controller={controller} state={state} />
       <section className="cols">
         <DocumentsPanel controller={controller} state={state} />
         <div className="panel"><h2>Test the security policy (no AI needed)</h2>
