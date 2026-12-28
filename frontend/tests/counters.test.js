@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { countActivity, levelsText } from '../src/counters.js';
+import { blockedReasons, countActivity, decisionsByUser, levelsText } from '../src/counters.js';
 
 test('tool calls of one message count as one request', () => {
   const counts = countActivity([
@@ -27,4 +27,19 @@ test('deletions and confidential reads: asked, and really done after the approva
   { a: 'executed', b: 'rejected', d: 'failed', f: 'executed' });
   assert.deepEqual(counts.deletions, { asked: 2, done: 1 });
   assert.deepEqual(counts.confidentialReads, { asked: 1, done: 0 });
+});
+
+test('charts of the admin: decisions of each user, the most active first (AG-82)', () => {
+  const events = [['alice', 'ALLOW'], ['bob', 'ALLOW'], ['alice', 'DENY'], ['alice', 'REQUIRE_APPROVAL']]
+    .map(([actor_id, decision]) => ({ actor_id, decision, reason: 'r' }));
+  assert.deepEqual(decisionsByUser(events), [
+    { user: 'alice', allowed: 1, blocked: 1, waiting: 1, total: 3 },
+    { user: 'bob', allowed: 1, blocked: 0, waiting: 0, total: 1 }]);
+  assert.deepEqual(decisionsByUser([]), []);
+});
+
+test('charts of the admin: only blocked actions give a reason, most frequent first (AG-82)', () => {
+  const events = [['DENY', 'Unknown tool'], ['DENY', 'Unknown document'], ['DENY', 'Unknown document'], ['ALLOW', 'Read permitted by policy']]
+    .map(([decision, reason]) => ({ decision, reason }));
+  assert.deepEqual(blockedReasons(events), [{ reason: 'Unknown document', count: 2 }, { reason: 'Unknown tool', count: 1 }]);
 });

@@ -39,7 +39,7 @@ export function describeAction(action, documents = []) {
   const result = action?.result ?? {};
   const name = Object.hasOwn(ACTION_NAMES, tool) ? ACTION_NAMES[tool] : tool;
   if (result.ok !== true && result.status === 'pending') {
-    return { status: 'pending', name, detail: 'nothing is done until you accept it in the Approvals tab' };
+    return { status: 'pending', name, detail: 'nothing is done until you accept it in Approvals' };
   }
   if (result.ok !== true) return { status: 'refused', name, detail: explainReason(result.error) };
   let detail = '';
@@ -51,7 +51,7 @@ export function describeAction(action, documents = []) {
 /** Result of a simulated tool call or of a failed request, as text. */
 export function describeResult(result) {
   if (!result) return '';
-  if (result.status === 'pending') return 'Waiting for your approval: nothing is done until you accept it in the Approvals tab.';
+  if (result.status === 'pending') return 'Waiting for your approval: nothing is done until you accept it in Approvals.';
   if (typeof result.error === 'string' && result.ok !== true) {
     return result.ok === false ? `Refused: ${explainReason(result.error)}.` : result.error;
   }

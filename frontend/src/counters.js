@@ -30,3 +30,27 @@ export function levelsText(levels) {
   return ALERT_LEVELS.filter(level => levels[level] > 0)
     .map(level => `${levels[level]} ${level}`).join(', ') || 'none';
 }
+
+/** For the admin's charts (AG-82): decisions of each user, the most active first. */
+export function decisionsByUser(events) {
+  const users = new Map();
+  for (const event of events) {
+    const row = users.get(event.actor_id) ?? { user: event.actor_id, allowed: 0, blocked: 0, waiting: 0, total: 0 };
+    if (event.decision === 'ALLOW') row.allowed += 1;
+    else if (event.decision === 'DENY') row.blocked += 1;
+    else row.waiting += 1;
+    row.total += 1;
+    users.set(event.actor_id, row);
+  }
+  return [...users.values()].sort((a, b) => b.total - a.total || a.user.localeCompare(b.user));
+}
+
+/** Why actions were blocked, the most frequent reason first. */
+export function blockedReasons(events) {
+  const reasons = new Map();
+  for (const event of events) {
+    if (event.decision === 'DENY') reasons.set(event.reason, (reasons.get(event.reason) ?? 0) + 1);
+  }
+  return [...reasons].map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
