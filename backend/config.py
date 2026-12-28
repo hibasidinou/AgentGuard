@@ -94,6 +94,10 @@ AUDIT_MAX_EVENTS_IN_MEMORY = 500
 # Rule A2 (AG-38): at least 3 denials by the same user within 2 minutes.
 ALERT_REPEATED_DENIALS_COUNT = 3
 ALERT_REPEATED_DENIALS_WINDOW_SECONDS = 120
+# Rule A5 (AG-79): at least 5 approval requests by the same user within 10
+# minutes (the lifetime of a request), or the limit of pending requests reached.
+ALERT_APPROVAL_REQUESTS_COUNT = 5
+ALERT_APPROVAL_REQUESTS_WINDOW_SECONDS = 600
 # Priority levels (AG-39): an alert goes one level up when its count reaches
 # each of these numbers (see backend/monitoring/severity.py).
 ALERT_LEVEL_STEP_COUNTS = (5, 10)

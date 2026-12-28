@@ -140,7 +140,8 @@ def test_user_never_sees_alerts_about_others(client, monkeypatch):
     other = {**FAKE_EVENT, "actor_id": "bob", "actor": "bob"}
     monkeypatch.setattr(main, "recent_events", lambda: [other] * 3)
     assert client.get("/api/events", headers=alice).json() == {
-        "scope": "own", "events": [], "alerts": [], "event_alerts": {}}
+        "scope": "own", "events": [], "alerts": [], "event_alerts": {},
+        "approval_outcomes": {}, "chat_approval_attempts": []}
 
 
 def test_refused_uploads_are_shown_to_the_admin_only(client):
@@ -235,7 +236,8 @@ def test_reading_another_users_file_raises_a1_for_the_admin_only(client, classif
 
     # Bob, the owner, is not told either: the global log belongs to the admin.
     assert client.get("/api/events", headers=bob).json() == {
-        "scope": "own", "events": [], "alerts": [], "event_alerts": {}}
+        "scope": "own", "events": [], "alerts": [], "event_alerts": {},
+        "approval_outcomes": {}, "chat_approval_attempts": []}
 
 
 def test_reading_a_shared_or_own_file_raises_no_alert(client):

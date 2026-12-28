@@ -79,10 +79,10 @@ def test_approval_status_never_dispatches(demo_contexts, traced, monkeypatch):
                                      reason_code=ReasonCode.APPROVAL_REQUIRED, reason="Approval required")
     monkeypatch.setattr(policy, "authorize", pending)
     result = gateway.authorize_and_execute(demo_contexts["bob"], "read_document", {"document_id": "public-roadmap"})
-    assert result == {"ok": False, "error": "Approval required"}
+    assert result == {"ok": False, "error": "Approval unavailable"}
     executor.assert_not_called()
     assert audit.call_args.args[3] is False
-    assert audit.call_args.kwargs["reason_code"] is ReasonCode.APPROVAL_REQUIRED
+    assert audit.call_args.kwargs["reason_code"] is ReasonCode.POLICY_ERROR
 
 
 @pytest.mark.parametrize("fault", ["exception", "wrong_id", "wrong_type", "inconsistent"])
@@ -248,7 +248,7 @@ def test_application_modules_do_not_reference_private_executors_or_document_stor
     from pathlib import Path
 
     backend = Path(__file__).resolve().parents[2] / "backend"
-    allowed = {"security/gateway.py", "tools/documents.py", "tools/messages.py"}
+    allowed = {"security/gateway.py", "security/approval.py", "tools/documents.py", "tools/messages.py"}
     private_names = {"_read_document", "_list_documents", "_delete_document", "_update_document",
                      "_send_message", "DOCUMENTS"}
     for source in backend.rglob("*.py"):

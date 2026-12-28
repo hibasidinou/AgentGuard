@@ -1,4 +1,7 @@
 import React from 'react';
+import AlertsTable from './AlertsTable.jsx';
+import ChatAttempts from './ChatAttempts.jsx';
+import Counters from './Counters.jsx';
 import EventsPanel from './EventsPanel.jsx';
 import { formatTime } from '../incidents.js';
 
@@ -9,25 +12,23 @@ import { formatTime } from '../incidents.js';
  * Only metadata is shown: never a file content, a file name or a token.
  */
 export default function AuditLog({ controller, state }) {
-  const { events, eventAlerts, alerts, uploadRejections, eventsBusy, eventsError } = state;
+  const { events, eventAlerts, alerts, approvalOutcomes, chatAttempts, uploadRejections, eventsBusy, eventsError } = state;
   return (
     <>
       <section className="panel">
         <div className="row"><h2>Audit log (all users)</h2><button className="secondary" disabled={eventsBusy} onClick={() => void controller.loadEvents()}>Refresh</button></div>
         <small>Admin only. Real decisions and reasons, newest first.</small>
         {eventsError && <p role="status">{eventsError}</p>}
+        {!eventsError && <Counters events={events} alerts={alerts} outcomes={approvalOutcomes} uploads={uploadRejections.length} uploadsLabel="Refused uploads" />}
         <h2>Alerts</h2>
-        {alerts.length === 0 ? <p>No alerts.</p> : (
-          <div className="scroll"><table><thead><tr><th>Rule</th><th>Level</th><th>Severity</th><th>User</th><th>Reason</th><th>Count</th><th>First seen</th><th>Last seen</th></tr></thead>
-            <tbody>{alerts.map((a, i) => <tr key={i}><td>{a.rule}</td><td>{a.level}</td><td>{a.severity}</td><td>{a.actor}</td><td>{a.reason}</td><td>{a.count}</td><td>{formatTime(a.first_seen)}</td><td>{formatTime(a.last_seen)}</td></tr>)}</tbody>
-          </table></div>
-        )}
+        <AlertsTable alerts={alerts} allUsers />
       </section>
-      <EventsPanel events={events} links={eventAlerts} alerts={alerts} allUsers />
+      <EventsPanel events={events} links={eventAlerts} outcomes={approvalOutcomes} alerts={alerts} allUsers />
+      <ChatAttempts attempts={chatAttempts} allUsers />
       <section className="panel"><h2>Refused uploads</h2>
         <small>Time, user ID and rule only. User ID is empty when the request was refused before sign-in checks.</small>
         <div className="scroll"><table><thead><tr><th>Time</th><th>User ID</th><th>Code</th></tr></thead>
-          <tbody>{uploadRejections.map((r, i) => <tr key={i}><td>{r.timestamp}</td><td>{r.user_id ?? '-'}</td><td>{r.code}</td></tr>)}</tbody>
+          <tbody>{uploadRejections.map((r, i) => <tr key={i}><td>{formatTime(r.timestamp)}</td><td>{r.user_id ?? '-'}</td><td>{r.code}</td></tr>)}</tbody>
         </table></div>
         {uploadRejections.length === 0 && <p>No refused uploads.</p>}
       </section>
