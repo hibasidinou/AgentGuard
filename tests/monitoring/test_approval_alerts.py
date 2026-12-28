@@ -205,6 +205,17 @@ def test_chat_goes_on_if_the_attempt_cannot_be_logged(client):
     assert client.get("/api/events", headers=alice).status_code == 503
 
 
+def test_each_user_sees_how_their_own_requests_ended(client):
+    alice, bob, admin = (sign_in(client, name) for name in ("alice", "bob", "admin"))
+    done, refused, waiting = (ask_deletion(client, alice, upload(client, alice, f"{i}.txt"))["action_id"]
+                              for i in range(3))
+    approval.approve(context_of(client, alice), done)
+    approval.reject(context_of(client, alice), refused)
+    for headers in (alice, admin):
+        assert log_of(client, headers)["approval_outcomes"] == {done: "executed", refused: "rejected"}
+    assert log_of(client, bob)["approval_outcomes"] == {}
+
+
 @pytest.mark.parametrize("values", [
     {"actor_id": "", "session_role": "intern"}, {"actor_id": "alice", "session_role": "owner"},
 ])

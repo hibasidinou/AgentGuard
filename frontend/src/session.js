@@ -1,6 +1,6 @@
 /** In-memory browser session. Only the server authenticates and authorizes. */
 import {
-  AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, errorMessage, expiredMessage,
+  AUTH_TIMEOUT, MAX_UPLOAD_BYTES, UPLOAD_CLASSIFICATIONS, callApi, chatErrorMessage, errorMessage, expiredMessage,
   networkMessage, uploadErrorMessage, validIdentity, validLogin,
 } from './api.js';
 import { DECISIONS, answerNotice } from './approvals.js';
@@ -10,9 +10,11 @@ export const MAX_CONVERSATION = 50;
 // After an answer the next request moves up under the mouse: a double click must not answer it too.
 export const APPROVAL_LOCK_MS = 800;
 
+const NO_ACTIVITY = { events: [], eventAlerts: {}, alerts: [], approvalOutcomes: {}, chatAttempts: [], uploadRejections: [] };
+
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
-    result: null, resultSource: null, events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsBusy: false, eventsError: '',
+    result: null, resultSource: null, ...NO_ACTIVITY, eventsBusy: false, eventsError: '',
     conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
     approvals: [], approvalsError: '', approvalBusy: false, approvalLocked: false, approvalNotice: '', approvalContent: null };
 }
@@ -143,15 +145,16 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       if (!current(version) || eventRequest !== controller) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
       if (!response.ok || !Array.isArray(response.data?.events) || !Array.isArray(response.data?.alerts)) {
-        update({ events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsError: errorMessage(response.status) });
+        update({ ...NO_ACTIVITY, eventsError: errorMessage(response.status) });
         return;
       }
       // Refused uploads come only in the admin's global view (AG-78).
       const rejections = Array.isArray(response.data.upload_rejections) ? response.data.upload_rejections : [];
-      update({ events: response.data.events, eventAlerts: response.data.event_alerts ?? {}, alerts: response.data.alerts, uploadRejections: rejections });
+      update({ events: response.data.events, eventAlerts: response.data.event_alerts ?? {}, alerts: response.data.alerts, uploadRejections: rejections,
+        approvalOutcomes: response.data.approval_outcomes ?? {}, chatAttempts: response.data.chat_approval_attempts ?? [] });
     } catch {
       if (current(version) && eventRequest === controller) {
-        update({ events: [], eventAlerts: {}, alerts: [], uploadRejections: [], eventsError: networkMessage });
+        update({ ...NO_ACTIVITY, eventsError: networkMessage });
       }
     } finally {
       if (current(version) && eventRequest === controller) {
@@ -171,7 +174,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       const response = await request(path, { method: 'POST', token, body, controller });
       if (!current(version)) return;
       if (response.status === 401) { reset('anonymous', expiredMessage); return; }
-      const result = response.ok ? response.data : { error: errorMessage(response.status) };
+      const result = response.ok ? response.data : { error: (path === '/api/chat' ? chatErrorMessage : errorMessage)(response.status) };
       update({ result });
       onAnswer?.(result);
     } catch {

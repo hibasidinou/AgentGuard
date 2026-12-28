@@ -265,7 +265,9 @@ events. A3 also covers a change that ran without a valid approval, found in the
 approval log (section 10). Both views have `chat_approval_attempts`: the newest
 100 times a user typed "yes" in the chat while a request was waiting
 (`timestamp`, `actor_id`, `session_role`, never the text). It approves nothing.
-An `own` view only holds the user's own attempts. `503` if this log cannot be read.
+An `own` view only holds the user's own attempts. `approval_outcomes` gives the
+last step of each request among the events shown, by `action_id`: `approved`,
+`rejected`, `expired`, `executed` or `failed` (AG-44). No entry: no answer yet. `503` if this log cannot be read.
 
 The admin may read `/api/events` but is still refused (`403`) on the document
 and agent routes (AG-77).

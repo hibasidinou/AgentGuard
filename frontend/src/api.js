@@ -2,16 +2,23 @@
 export const API = 'http://localhost:8000';
 export const AUTH_TIMEOUT = 10000;
 export const expiredMessage = 'Session expired or invalid. Sign in again.';
-export const networkMessage = 'Backend unavailable. Check the local FastAPI service.';
+export const networkMessage = 'The AgentGuard server is not answering. Start the backend, then try again.';
 // Same limit as the backend (DOCUMENT_MAX_BYTES): checked here only to warn early.
 export const MAX_UPLOAD_BYTES = 64 * 1024;
 export const UPLOAD_CLASSIFICATIONS = ['private', 'public', 'confidential'];
 
 export function errorMessage(status) {
-  if (status === 403) return 'Access forbidden.';
-  if (status === 422) return 'Invalid request.';
-  if (status === 502 || status === 503) return 'Service unavailable. Check FastAPI or local Ollama.';
-  return 'Request failed.';
+  if (status === 403) return 'You are not allowed to do this.';
+  if (status === 422) return 'The request is not valid. Check what you entered.';
+  if (status === 502 || status === 503) return 'The server cannot do this right now. Restart the backend, then try again.';
+  return 'Request failed. Try again.';
+}
+
+/** The chat also depends on Ollama: say which part is down (AG-44). */
+export function chatErrorMessage(status) {
+  if (status === 503) return 'The AI model is not answering, or is too slow. Check that Ollama is open with qwen3:1.7b, then try again.';
+  if (status === 502) return 'The AI model returned an error. Try again, or ask a shorter question.';
+  return errorMessage(status);
 }
 
 /** Generic message for a refused upload: the server never says more to the user. */

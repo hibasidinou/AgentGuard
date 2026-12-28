@@ -239,3 +239,21 @@ def recent_approval_attempts(limit: int = 100, *, actor_id: str | None = None) -
             (actor_id, limit),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def approval_outcomes(limit: int = 500) -> dict[str, str]:
+    """Last step of the newest requests, by ``action_id`` (AG-44).
+
+    The caller keeps only the actions of the events it may show.
+    """
+    path = _PATH
+    if path is None:
+        return {}
+    with closing(_connect(path)) as conn:
+        rows = conn.execute(
+            """SELECT action_id, event FROM approval_events
+               WHERE id IN (SELECT MAX(id) FROM approval_events GROUP BY action_id)
+               ORDER BY id DESC LIMIT ?""",
+            (limit,),
+        ).fetchall()
+    return {row["action_id"]: row["event"] for row in rows}

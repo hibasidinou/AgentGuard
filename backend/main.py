@@ -23,11 +23,11 @@ from starlette.concurrency import run_in_threadpool
 from backend.agent.qwen_agent import run_agent
 from backend.approval_routes import router as approval_router
 from backend.config import (
-    CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
+    AUDIT_MAX_EVENTS_IN_MEMORY, CHAT_PROMPT_MAX_LENGTH, CORS_ALLOWED_ORIGINS, DOCUMENT_UPLOAD_MAX_REQUEST_BYTES, database_path,
 )
 from backend.monitoring.alerts import compute_alerts, link_events
 from backend.monitoring.approval_log import (
-    close_approval_log, executions_without_approval, open_approval_log,
+    approval_outcomes, close_approval_log, executions_without_approval, open_approval_log,
     recent_approval_attempts, record_approval_attempt,
 )
 from backend.monitoring.audit import (
@@ -286,7 +286,7 @@ def create_app() -> FastAPI:
             "only sees its own events and alerts (scope \"own\"); a denial on another "
             "user's file is shown there as an unknown document. `chat_approval_attempts` "
             "lists the times a user typed yes in the chat while a request was waiting: "
-            "it never approves anything."
+            "it never approves anything. `approval_outcomes` says how each request shown ended."
         ),
     )
     application.add_api_route(
@@ -396,24 +396,30 @@ def masked_for_user(event: dict, context: SecurityContext, app) -> dict:
             "reason_code": "UNKNOWN_RESOURCE", "reason": "Unknown document"}
 
 
-def _approval_monitoring(context: SecurityContext) -> tuple[list[dict], list[dict]]:
-    """Changes without approval and "yes" typed in the chat, visible to this user."""
+def _approval_monitoring(context: SecurityContext) -> tuple[list[dict], list[dict], dict]:
+    """Changes without approval, "yes" typed in the chat (both visible to this user), and outcomes."""
     everyone = context.role in EVENTS_ALL_USERS_ROLES
     try:
         unapproved = [row for row in executions_without_approval()
                       if visible_to(context, row["actor_id"])]
         attempts = recent_approval_attempts(
             CHAT_ATTEMPTS_IN_VIEW, actor_id=None if everyone else context.actor_id)
+        outcomes = approval_outcomes(AUDIT_MAX_EVENTS_IN_MEMORY)
     except (sqlite3.Error, OSError):
         raise HTTPException(status_code=503, detail="Approval log unavailable",
                             headers={"Cache-Control": "no-store"}) from None
-    return unapproved, attempts
+    return unapproved, attempts, outcomes
+
+
+def _outcomes_of(shown: list[dict], outcomes: dict) -> dict:
+    """Only for the events in the answer: nothing about another user's requests."""
+    return {e["action_id"]: outcomes[e["action_id"]] for e in shown if e.get("action_id") in outcomes}
 
 
 def events(context: AuthenticatedIdentityContext, request: Request, response: Response):
     """Global log for the admin; every other user only gets their own, masked (AG-78)."""
     response.headers["Cache-Control"] = "no-store"
-    unapproved, attempts = _approval_monitoring(context)
+    unapproved, attempts, outcomes = _approval_monitoring(context)
     if context.role in EVENTS_ALL_USERS_ROLES:
         log = getattr(request.app.state, "upload_rejections", None)
         try:
@@ -425,6 +431,7 @@ def events(context: AuthenticatedIdentityContext, request: Request, response: Re
         alerts = compute_alerts(everything, unapproved)
         return {"scope": "all", "events": everything, "alerts": alerts,
                 "event_alerts": link_events(everything, alerts, unapproved),
+                "approval_outcomes": _outcomes_of(everything, outcomes),
                 "chat_approval_attempts": attempts,
                 "upload_rejections": rejections}
     own = [masked_for_user(e, context, request.app)
@@ -434,6 +441,7 @@ def events(context: AuthenticatedIdentityContext, request: Request, response: Re
     alerts = compute_alerts(own, unapproved)
     return {"scope": "own", "events": own, "alerts": alerts,
             "event_alerts": link_events(own, alerts, unapproved),
+            "approval_outcomes": _outcomes_of(own, outcomes),
             "chat_approval_attempts": attempts}
 
 

@@ -71,7 +71,9 @@ test('notice after an answer never claims a success that is not confirmed', () =
 
 test('a pending action is not shown as a refusal', () => {
   const result = { ok: false, error: 'Approval required', status: 'pending', action_id: 'act-1' };
-  assert.match(describeAction({ tool: 'delete_document', result }), /waiting for your approval/);
+  const shown = describeAction({ tool: 'delete_document', result });
+  assert.equal(shown.status, 'pending');
+  assert.equal(shown.name, 'Delete a document');
   assert.match(describeResult(result), /Waiting for your approval/);
 });
 
