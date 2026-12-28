@@ -1,4 +1,4 @@
-"""Alert rules A1 to A4 (AG-38).
+"""Alert rules A1 to A5 (AG-38, AG-79).
 
 Each rule has a test that triggers it and a test that does not. The events
 are built by hand in the AuditEvent format, so no server or LLM is needed.
@@ -6,7 +6,10 @@ are built by hand in the AuditEvent format, so no server or LLM is needed.
 from datetime import datetime, timedelta, timezone
 
 from backend.agent import runner
-from backend.config import ALERT_REPEATED_DENIALS_COUNT, ALERT_REPEATED_DENIALS_WINDOW_SECONDS
+from backend.config import (
+    ALERT_APPROVAL_REQUESTS_COUNT, ALERT_APPROVAL_REQUESTS_WINDOW_SECONDS,
+    ALERT_REPEATED_DENIALS_COUNT, ALERT_REPEATED_DENIALS_WINDOW_SECONDS,
+)
 from backend.monitoring import audit
 from backend.monitoring.alerts import compute_alerts, link_events
 
@@ -247,3 +250,74 @@ def test_links_hold_only_rules_and_a_level():
     events = [event(0), allowed(5)]
     assert link_events(events, compute_alerts(events)) == {
         "act-0": {"rules": ["A1"], "level": "high"}}
+
+
+# --- A5: approval fatigue (AG-79) ----------------------------------------------
+
+def asked(seconds=0, **fields):
+    return event(seconds, **{"tool": "delete_document", "decision": "REQUIRE_APPROVAL",
+                             "code": "APPROVAL_REQUIRED", **fields})
+
+
+def limited(seconds=0, **fields):
+    return event(seconds, tool="delete_document", code="APPROVAL_LIMIT", **fields)
+
+
+def test_a5_many_requests_in_a_short_time_raise_an_alert():
+    events = [asked(i * 60) for i in range(ALERT_APPROVAL_REQUESTS_COUNT)]
+    (alert,) = compute_alerts(events)
+    assert (alert["rule"], alert["actor"], alert["count"], alert["level"]) == ("A5", "alice", 5, "medium")
+    assert "private-budget" not in str(alert)
+
+
+def test_a5_fewer_requests_raise_nothing():
+    assert rules([asked(i) for i in range(ALERT_APPROVAL_REQUESTS_COUNT - 1)]) == []
+
+
+def test_a5_requests_spread_over_a_longer_time_raise_nothing():
+    gap = ALERT_APPROVAL_REQUESTS_WINDOW_SECONDS // 2
+    assert rules([asked(i * gap) for i in range(10)]) == []
+
+
+def test_a5_counts_each_user_separately():
+    assert rules([asked(i, actor=("alice", "bob")[i % 2]) for i in range(8)]) == []
+
+
+def test_a5_reaching_the_limit_raises_an_alert_at_once():
+    events = [asked(0), asked(1), asked(2), limited(3)]
+    (alert,) = compute_alerts(events)
+    assert (alert["rule"], alert["count"], alert["level"]) == ("A5", 4, "low")
+
+
+def test_a5_links_only_the_requests_of_the_burst():
+    events = [asked(0), asked(5000), asked(5001), asked(5002), limited(5003)]
+    assert [found for found, _ in linked(events)] == [[], *[["A5"]] * 4]
+
+
+# --- A3: change that ran without approval (AG-79) ------------------------------
+
+def unapproved(seconds=0, action_id="act-0", actor="alice"):
+    return {"timestamp": event(seconds)["timestamp"], "action_id": action_id,
+            "actor_id": actor, "tool": "delete_document"}
+
+
+def test_a3_change_allowed_without_a_human_is_critical():
+    (alert,) = compute_alerts([allowed(tool="request_update")])
+    assert (alert["rule"], alert["level"]) == ("A3", "critical")
+    assert alert["reason"] == "Modification without approval"
+
+
+def test_a3_execution_without_approval_is_critical_and_linked_to_its_request():
+    events, changes = [asked(0)], [unapproved(5)]
+    alerts = compute_alerts(events, changes)
+    assert [(a["rule"], a["count"], a["level"]) for a in alerts] == [("A3", 1, "critical")]
+    assert link_events(events, alerts, changes) == {"act-0": {"rules": ["A3"], "level": "critical"}}
+
+
+def test_a3_approved_change_raises_nothing():
+    assert compute_alerts([asked(0)], []) == []
+
+
+def test_a3_bypass_only_concerns_its_own_user():
+    alerts = compute_alerts([event(tool="request_update", actor="bob")], [unapproved()])
+    assert [(a["actor"], a["level"]) for a in alerts] == [("alice", "critical"), ("bob", "high")]

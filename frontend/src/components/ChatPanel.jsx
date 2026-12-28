@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { answerText, describeAction } from '../format.js';
 
+const STATUS = { allowed: 'Allowed', refused: 'Refused', pending: 'Waiting for your approval' };
+
+function Action({ status, name, detail }) {
+  return <li><span className={`badge ${status}`}>{STATUS[status]}</span> {name}{detail && `: ${detail}`}</li>;
+}
+
 /**
  * Free chat with the agent (AG-41). The user writes their own question; each
  * question and answer stays on screen (browser memory only, cleared on logout).
@@ -35,7 +41,7 @@ export default function ChatPanel({ controller, state }) {
                 ? <p role="status">{m.result.error}</p>
                 : <p>{answerText(m.result?.answer) || 'No text answer.'}</p>}
               {Array.isArray(m.result?.actions) && m.result.actions.length > 0 && (
-                <ul className="actions">{m.result.actions.map((a, j) => <li key={j}>{describeAction(a)}</li>)}</ul>
+                <ul className="actions">{m.result.actions.map((a, j) => <Action key={j} {...describeAction(a, state.documents)} />)}</ul>
               )}
             </div>)}
         {busy && <p>The agent is thinking… (a local model can take a minute)</p>}

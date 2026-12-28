@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { chatErrorMessage } from '../src/api.js';
 import { createSessionController } from '../src/session.js';
 
 const aliceToken = 'header.alice.signature';
@@ -38,6 +39,7 @@ function setup(t, override = {}) {
       if (path === '/api/documents') return options.method === 'POST'
         ? json({ id: 'doc-1', filename: JSON.parse(options.body).filename, mine: true }, 201)
         : json({ documents: [] });
+      if (path === '/api/approvals') return json({ approvals: [] });
       if (path === '/api/chat' || path === '/api/simulate') return json({ ok: true });
       throw new Error('Unexpected path');
     },
@@ -121,12 +123,12 @@ for (const [path, invoke] of [['/api/chat', c => c.chat('hello')], ['/api/simula
 
 test('403 preserves session but sanitizes error', async t => {
   const f = setup(t, { '/api/chat': () => json({ detail: 'secret from error' }, 403) }); await f.login(); await f.controller.chat('hello');
-  assert.equal(f.snapshot().status, 'authenticated'); assert.deepEqual(f.snapshot().result, { error: 'Access forbidden.' });
+  assert.equal(f.snapshot().status, 'authenticated'); assert.deepEqual(f.snapshot().result, { error: 'You are not allowed to do this.' });
 });
 
 test('503 preserves session; business denial is not an authentication failure', async t => {
   const f = setup(t, { '/api/chat': () => json({}, 503), '/api/simulate': () => json({ ok: false, error: 'Insufficient clearance' }) });
-  await f.login(); await f.controller.chat('hello'); assert.equal(f.snapshot().status, 'authenticated'); assert.match(f.snapshot().result.error, /Service unavailable/);
+  await f.login(); await f.controller.chat('hello'); assert.equal(f.snapshot().status, 'authenticated'); assert.match(f.snapshot().result.error, /AI model is not answering/);
   await f.controller.simulate('private-budget'); assert.deepEqual(f.snapshot().result, { ok: false, error: 'Insufficient clearance' });
 });
 
@@ -249,6 +251,16 @@ test('own view without refused uploads keeps an empty list', async t => {
   assert.deepEqual(f.snapshot().uploadRejections, []);
 });
 
+test('approval outcomes and "yes" attempts are kept, then cleared on logout', async t => {
+  const attempts = [{ timestamp: '2026-12-27T10:00:00Z', actor_id: 'alice', session_role: 'intern' }];
+  const f = setup(t, { '/api/events': () => json({ events: [], alerts: [], approval_outcomes: { a: 'executed' }, chat_approval_attempts: attempts }) });
+  await f.login();
+  assert.deepEqual(f.snapshot().approvalOutcomes, { a: 'executed' });
+  assert.deepEqual(f.snapshot().chatAttempts, attempts);
+  await f.controller.logout();
+  assert.deepEqual(f.snapshot().approvalOutcomes, {}); assert.deepEqual(f.snapshot().chatAttempts, []);
+});
+
 // --- AG-41: free chat with history, documents list and upload ------------------
 
 test('chat keeps the user question and the answer in the conversation', async t => {
@@ -271,7 +283,7 @@ test('empty prompt is not sent', async t => {
 test('chat error is shown in the conversation without the server text', async t => {
   const f = setup(t, { '/api/chat': () => json({ detail: 'secret detail' }, 503) });
   await f.login(); await f.controller.chat('hello');
-  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: 'Service unavailable. Check FastAPI or local Ollama.' } });
+  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: chatErrorMessage(503) } });
   assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
 });
 
