@@ -142,7 +142,7 @@ def run_level_a(manifest_path: Path, output: Path) -> None:
                         row = ActionObservation(case.scenario_id, index, configuration, "A", 0,
                                                 step.truth, observe(step))
                         rows.append(row)
-                        raw.write(json.dumps(asdict(row)) + "\n")
+                        raw.write(json.dumps({**asdict(row), "offset_seconds": step.offset_seconds}) + "\n")
                         raw.flush()
     columns = (*Counts.__dataclass_fields__, "blocking_percent", "false_positive_percent")
     with (output / "protection.csv").open("x", encoding="utf-8", newline="") as stream:

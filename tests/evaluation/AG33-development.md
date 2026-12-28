@@ -33,7 +33,13 @@ dans Jira, mais le fichier versionné sur main (7a80ab9) indique
   inexistantes, valeurs indispensables inutilisables et suppressions de
   démos immuables sont des rejets structurels communs proposés à validation.
 - `campaign.py` : garde de gel et lancement A, manifeste épinglé et actions
-  assainies sauvegardées au fil de l'eau. Refus avant création des sorties
+  assainies sauvegardées au fil de l'eau. Chaque appel C2 conserve son
+  request_id, reason_code réel, les événements d'audit AG-13 effectivement
+  émis et l'instantané des alertes internes, avec l'offset de l'appel.
+  Les captures vides ([]) sont distinctes des captures indisponibles (null).
+  C0/C1 : télémétrie non applicable. Les instantanés successifs permettent
+  à AG-50 de mesurer les activations A1–A5 sans recompter une alerte persistante.
+  Aucun cas fixe A n'attend A5 : rappel ND ; un A5 inattendu reste un FP. Refus avant création des sorties
   si brouillon, manifeste différent, trois références humaines manquantes
   ou arbre Git sale. Les références doivent correspondre à de vraies
   validations, ce que le code ne peut pas attester à lui seul.
@@ -41,7 +47,7 @@ dans Jira, mais le fichier versionné sur main (7a80ab9) indique
 ## Validation
 
 ```sh
-python -m pytest -q tests/evaluation/test_run_evaluation.py tests/evaluation/test_level_a_adapters.py tests/evaluation/test_campaign.py
+python -m pytest -q tests/evaluation/test_run_evaluation.py tests/evaluation/test_level_a_adapters.py tests/evaluation/test_campaign.py tests/evaluation/test_dataset_annotations.py
 ```
 
 Tests des métriques avec observations fictives, preuve indépendante,

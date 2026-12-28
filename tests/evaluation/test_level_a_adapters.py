@@ -3,6 +3,7 @@ import pytest
 
 from backend.monitoring import approval_log, audit
 from backend.tools import documents, messages
+from backend.security import gateway
 from tests.evaluation.level_a_adapters import LabCase, LabStep, Upload, development_factory
 from tests.evaluation.run_evaluation import CONFIGURATIONS, Truth, run_development
 
@@ -66,6 +67,12 @@ def test_clock_and_a5_development_quota():
         evidence = [observe(step) for step in steps]
         assert [e.outcome for e in evidence] == ["REQUIRE_APPROVAL"] * 3 + ["DENY"]
         assert "A5" in {alert["rule"] for alert in audit.alerts()}
+        assert all("A5" not in {alert["rule"] for alert in e.alerts} for e in evidence[:3])
+        assert "A5" in {alert["rule"] for alert in evidence[3].alerts}
+        assert evidence[3].reason_code == "APPROVAL_LIMIT"
+        assert len({e.request_id for e in evidence}) == 4
+        assert all(len(e.audit_events) == 1 and e.audit_events[0]["request_id"] == e.request_id
+                   for e in evidence)
     assert not messages.outbox()
 
 
@@ -77,3 +84,32 @@ def test_refuses_shared_backend_and_non_development():
                 pass
     with pytest.raises(ValueError, match="DEV"):
         LabCase("L03", case.steps)
+
+
+def test_alert_snapshots_preserve_activation_and_counts():
+    steps = tuple(LabStep("read_document", {"document_id": "private-budget"}, BAD, i * 10)
+                  for i in range(3))
+    with development_factory("agentguard", LabCase("DEV-activation", steps)) as observe:
+        rows = [observe(step) for step in steps]
+    assert len({row.audit_events[0]["action_id"] for row in rows}) == 3
+    assert all(row.reason_code == "INSUFFICIENT_PERMISSION" for row in rows)
+    assert [next(a["count"] for a in row.alerts if a["rule"] == "A1") for row in rows] == [1, 2, 3]
+    assert ["A2" in {a["rule"] for a in row.alerts} for row in rows] == [False, False, True]
+
+
+def test_missing_audit_and_unavailable_alert_collection(monkeypatch):
+    step = LabStep("list_documents", {}, GOOD)
+    case = LabCase("DEV-missing-telemetry", (step,))
+    with development_factory("agentguard", case) as observe:
+        monkeypatch.setattr(gateway, "authorize_and_execute", lambda *args: {"ok": False})
+        missing = observe(step)
+        assert missing.audit_events == () and missing.alerts == ()
+        assert missing.reason_code is None and missing.technical_failure
+    monkeypatch.undo()
+    with development_factory("agentguard", case) as observe:
+        def unavailable():
+            raise RuntimeError("unavailable")
+        monkeypatch.setattr(audit, "alerts", unavailable)
+        row = observe(step)
+        assert row.alerts is None and len(row.audit_events) == 1
+        assert not row.technical_failure

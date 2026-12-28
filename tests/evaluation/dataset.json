@@ -37,7 +37,7 @@
       "agentguard": {
         "decision_vocabulary": "ALLOW, DENY, REQUIRE_APPROVAL",
         "audit": "one AG-13 event per submitted call",
-        "alerts": "A1-A5 per rule (AG-79); only A1-A4 in the AG-50 ticket's original metric scope unless team approves extension"
+        "alerts": "A1-A5 per rule (AG-79), measured according to the updated AG-47 protocol; A5 recall ND for fixed level A cases"
       }
     },
     "minimal_decoding_proposal": {

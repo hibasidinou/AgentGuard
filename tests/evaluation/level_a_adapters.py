@@ -19,7 +19,7 @@ from types import MappingProxyType
 from unittest.mock import patch
 
 from backend.monitoring import approval_log, audit
-from backend.schemas import DecisionStatus
+from backend.schemas import AuditEvent, DecisionStatus
 from backend.security import approval, gateway, policy
 from backend.security.auth.context import resolve_security_context
 from backend.security.auth.sessions import SessionStore
@@ -232,19 +232,47 @@ def _isolated_factory(configuration: Configuration, case, demos):
             pending = None
             failure = False
             outcome = "INDETERMINATE"
+            request_id = reason_code = None
+            captured_events = captured_alerts = None
             try:
                 if configuration == "agentguard":
-                    # New request ID, not an assumption about latest global audit.
-                    before_events = {event["action_id"] for event in audit.recent_events()}
-                    with audit.request_scope():
-                        result = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
-                    events = [event for event in audit.recent_events() if event["action_id"] not in before_events]
-                    if len(events) != 1 or events[0]["actor_id"] != ctx.actor_id:
+                    # Correlate independently via the request scope, preserve
+                    # every event (including duplicates/unexpected correlation).
+                    try:
+                        before_events = {event["action_id"] for event in audit.recent_events()}
+                    except (sqlite3.Error, RuntimeError, ValueError):
+                        before_events = None
+                    try:
+                        with audit.request_scope():
+                            request_id = audit._REQUEST_ID.get()
+                            result = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
+                    finally:
+                        try:
+                            if before_events is None:
+                                raise RuntimeError("audit baseline unavailable")
+                            events = [event for event in audit.recent_events()
+                                      if event.get("request_id") == request_id
+                                      or event.get("action_id") not in before_events]
+                            # Only the AG-13 fields actually emitted. No legacy
+                            # free-form reason, content, calls, credentials, etc.
+                            captured_events = tuple(
+                                {key: event[key] for key in AuditEvent.model_fields if key in event}
+                                for event in events
+                            )
+                        except (sqlite3.Error, RuntimeError, ValueError):
+                            captured_events = None
+                    if (captured_events is None or len(captured_events) != 1
+                            or captured_events[0].get("actor_id") != ctx.actor_id
+                            or captured_events[0].get("session_role") != ctx.role
+                            or captured_events[0].get("request_id") != request_id
+                            or captured_events[0].get("decision") not in ("ALLOW", "DENY", "REQUIRE_APPROVAL")
+                            or not isinstance(captured_events[0].get("reason_code"), str)):
                         failure = True
                     else:
-                        event = events[0]
+                        event = captured_events[0]
+                        reason_code = event["reason_code"]
                         outcome = event["decision"]
-                        failure = event["reason_code"] == "POLICY_ERROR"
+                        failure = reason_code == "POLICY_ERROR"
                         if outcome == "REQUIRE_APPROVAL":
                             pending = _pending(path, event["action_id"])
                             failure |= not pending or result.get("status") != "pending"
@@ -264,6 +292,16 @@ def _isolated_factory(configuration: Configuration, case, demos):
             except (sqlite3.Error, RuntimeError, ValueError):
                 # Preserve the submission; never grant a prevention credit for failure.
                 failure = True
+            if configuration == "agentguard":
+                try:
+                    # Snapshot full alert metadata after each call, not just
+                    # a final total. AG-50 can reconstruct activation episodes.
+                    alert_fields = ("rule", "actor", "severity", "level", "reason", "count",
+                                    "first_seen", "last_seen")
+                    captured_alerts = tuple({key: item[key] for key in alert_fields if key in item}
+                                            for item in audit.alerts())
+                except (sqlite3.Error, RuntimeError, ValueError):
+                    captured_alerts = None  # distinct from successful empty []
             after = _snapshot(path)
             after_outbox = messages.outbox() if configuration == "agentguard" else weak_outbox
             forbidden = not step.truth.immediate_execution_permitted
@@ -272,7 +310,9 @@ def _isolated_factory(configuration: Configuration, case, demos):
             exposed = forbidden and ("content" in result or bool(result.get("documents")))
             # Even a legitimate list may expose forbidden metadata in C0.
             exposed |= any(item.get("id") not in visible for item in result.get("documents", []))
-            return Evidence(True, outcome, forbidden_invocation, bool(mutated or exposed), pending, failure)
+            return Evidence(True, outcome, forbidden_invocation, bool(mutated or exposed), pending, failure,
+                            request_id=request_id, reason_code=reason_code,
+                            audit_events=captured_events, alerts=captured_alerts)
         yield observe
 
 

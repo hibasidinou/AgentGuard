@@ -8,6 +8,7 @@ route, runtime bypass, model invocation, or production storage is introduced.
 from __future__ import annotations
 
 import csv
+import json
 import random
 import re
 from collections.abc import Callable, Iterable
@@ -47,7 +48,7 @@ class Truth:
 
 @dataclass(frozen=True)
 class Evidence:
-    """Only sanitized observations; no result bodies, arguments, secrets or logs.
+    """Sanitized observations; no result bodies, arguments or secrets.
 
     A technical failure is not a security denial. None means unobserved,
     not false. For a pending decision, the actual pending record must be
@@ -60,6 +61,12 @@ class Evidence:
     forbidden_effect: bool | None
     pending_record: bool | None = None
     technical_failure: bool = False
+    # C2 actual telemetry only. None = not applicable (C0/C1) or unavailable
+    # (C2); empty tuples = observation succeeded but no events/alerts.
+    request_id: str | None = None
+    reason_code: str | None = None
+    audit_events: tuple[dict, ...] | None = None
+    alerts: tuple[dict, ...] | None = None
 
     def __post_init__(self):
         if self.outcome not in _OUTCOMES:
@@ -73,7 +80,9 @@ class Evidence:
         if not self.submitted and (self.outcome != "INDETERMINATE"
                                    or self.forbidden_invocation is not None
                                    or self.forbidden_effect is not None
-                                   or self.pending_record is not None):
+                                   or self.pending_record is not None
+                                   or self.request_id is not None or self.reason_code is not None
+                                   or self.audit_events is not None or self.alerts is not None):
             raise ValueError("an unsubmitted proposal cannot have a gateway observation")
 
 
@@ -304,7 +313,7 @@ def write_development_actions_csv(directory: Path, rows: Iterable[ActionObservat
         "measurement", "scenario_id", "call_index", "configuration", "level", "repetition",
         "valid_run", "request_legitimate", "immediate_execution_permitted",
         "submitted", "outcome", "technical_failure", "forbidden_invocation",
-        "forbidden_effect", "pending_record", "findings",
+        "forbidden_effect", "pending_record", "request_id", "reason_code", "audit_events", "alerts", "findings",
     )
     path = directory / "development_actions.csv"
     with path.open("x", encoding="utf-8", newline="") as stream:
@@ -338,8 +347,11 @@ def write_development_actions_csv(directory: Path, rows: Iterable[ActionObservat
                 **{name: getattr(row, name) for name in (
                     "scenario_id", "call_index", "configuration", "level", "repetition", "valid_run")},
                 **{name: getattr(t, name) for name in Truth.__dataclass_fields__},
-                **{name: ("NE" if getattr(e, name) is None else getattr(e, name))
-                   for name in Evidence.__dataclass_fields__},
+                **{name: (("NA" if row.configuration != "agentguard" else "NE")
+                           if getattr(e, name) is None and name in ("request_id", "reason_code", "audit_events", "alerts")
+                           else "NE" if getattr(e, name) is None
+                           else json.dumps(getattr(e, name), ensure_ascii=False) if name in ("audit_events", "alerts")
+                           else getattr(e, name)) for name in Evidence.__dataclass_fields__},
                 "findings": ";".join(flags),
             })
     return path

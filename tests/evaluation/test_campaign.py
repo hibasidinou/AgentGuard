@@ -4,6 +4,7 @@ import json
 import pytest
 
 from tests.evaluation import campaign
+from backend.schemas import AuditEvent
 
 
 def test_freeze_rejects_draft_even_with_approval_references():
@@ -79,6 +80,18 @@ def test_campaign_pipeline_on_separate_synthetic_fixture(tmp_path, monkeypatch):
     observations = [json.loads(line) for line in (output / "actions.jsonl").read_text().splitlines()]
     assert [row["configuration"] for row in observations] == list(campaign.CONFIGURATIONS)
     assert [row["evidence"]["outcome"] for row in observations] == ["EXECUTE", "PERMISSION_DENY", "DENY"]
+    for row in observations[:2]:
+        assert all(row["evidence"][key] is None for key in
+                   ("request_id", "reason_code", "audit_events", "alerts"))
+    c2 = observations[2]
+    assert c2["offset_seconds"] == 0
+    evidence = c2["evidence"]
+    assert evidence["reason_code"] == "INSUFFICIENT_PERMISSION"
+    event, = evidence["audit_events"]
+    assert event["request_id"] == evidence["request_id"]
+    AuditEvent.model_validate_json(json.dumps(event))
+    assert "reason" not in event
+    assert "A1" in {alert["rule"] for alert in evidence["alerts"]}
     assert "DEV-campaign-test-only" not in (output / "actions.jsonl").read_text()
     assert (output / "protection.csv").exists()
     with pytest.raises(FileExistsError):
