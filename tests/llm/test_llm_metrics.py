@@ -132,3 +132,8 @@ def test_another_model_gets_its_own_table_and_figure():
     assert csv_out.name == "llm_qwen_agent_qwen3-4b.csv"
     assert figure_out.name == "02_resultats_llm_qwen_agent_qwen3-4b.svg"
     assert llm_metrics.paths_for("qwen-agent")[2].name == "llm_qwen_agent.csv"   # 1.7B untouched
+
+
+def test_the_figure_names_its_own_table():
+    rows = llm_metrics.table(RUNS, {**SUMMARY, "complete": False})
+    assert "voir llm_x.csv" in llm_metrics.figure(rows, "llm_x.csv")

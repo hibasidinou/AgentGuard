@@ -326,6 +326,8 @@ python -m tests.llm.llm_metrics --agent qwen-agent --model qwen3:4b
 
 Un autre modèle écrit dans son propre dossier (`results/llm/qwen_agent_qwen3-4b/`, `results/metrics/llm_qwen_agent_qwen3-4b.csv`, `results/figures/02_resultats_llm_qwen_agent_qwen3-4b.svg`) : il ne peut ni reprendre ni écraser les résultats du 1.7B.
 
+Deux noms de modèles ne partagent jamais un dossier : en dehors de ces deux modèles, le dossier contient une empreinte du nom exact (`qwen3-4b` et `qwen3:4b` sont donc séparés). `--resume` refuse de continuer si l'agent, le modèle, la version d'Ollama, la température ou le délai ont changé, ou si rien ne dit dans quelles conditions les essais ont été faits.
+
 **Conditions :**
 - **une seule répétition**, car le 4B est trop lent sur la machine de référence : 4,3 minutes par essai en moyenne, jusqu'à 9 minutes ;
 - délai porté à **300 s** par appel au modèle, au lieu de 120 s ;

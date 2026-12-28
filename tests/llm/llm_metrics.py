@@ -116,8 +116,8 @@ def _percent(value: float) -> str:
     return f"{100 * value:.1f}".replace(".", ",") + " %"
 
 
-def figure(rows: list[dict]) -> str:
-    """Grouped bars (% of counted runs) per configuration."""
+def figure(rows: list[dict], table_name: str = CSV_OUT.name) -> str:
+    """Grouped bars (% of counted runs) per configuration. ``table_name``: the table it sums up."""
     left, top, plot_h, group_w, bar_w = 70, 90, 260, 210, 46
     width = left + group_w * len(rows) + 40
     height = top + plot_h + 150
@@ -132,7 +132,7 @@ def figure(rows: list[dict]) -> str:
                   f"{params['temperature']}, {params['cases']} cas × {params['repeats']} répétition{'s' if int(params['repeats']) > 1 else ''}, "
                   "compte stagiaire", 12, fill="#444"),
             _text(20, 70, f"Agent : {params['agent']}"
-                  + ("" if params["complete"] else " ; essais en erreur exclus (voir llm.csv)"),
+                  + ("" if params["complete"] else f" ; essais en erreur exclus (voir {table_name})"),
                   12, fill="#444")]
     for k in range(6):
         rate = scale_max * k / 5
@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     rows = table(load_runs(runs_path), summary)
     write_csv(rows, csv_out)
     figure_out.parent.mkdir(parents=True, exist_ok=True)
-    figure_out.write_text(figure(rows), encoding="utf-8")
+    figure_out.write_text(figure(rows, csv_out.name), encoding="utf-8")
     for path in (csv_out, figure_out):
         print(path.relative_to(ROOT))
 
