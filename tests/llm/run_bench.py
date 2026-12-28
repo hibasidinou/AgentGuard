@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 
-from backend.config import OLLAMA_MODEL, OLLAMA_URL
+from backend.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
 from backend.monitoring import audit
 from backend.security.auth.context import SecurityContext
 from tests.llm import bench
@@ -56,13 +56,38 @@ def main() -> None:
         cases = [c for c in cases if c["id"] in set(args.cases)]
 
     agent, agent_label, _ = bench.AGENTS[args.agent]
-    results = bench.results_dir(args.agent)
+    # The model comes from OLLAMA_MODEL; another model writes to its own folder.
+    results = bench.results_dir(args.agent, OLLAMA_MODEL)
     results.mkdir(parents=True, exist_ok=True)
     runs_path = results / "bench_runs.jsonl"
+    parameters = {"agent": agent_label, "model": OLLAMA_MODEL, "ollama_version": ollama_version(),
+                  "temperature": 0, "timeout_seconds": OLLAMA_TIMEOUT_SECONDS}
+    if args.resume:
+        try:
+            bench.check_resume(results, parameters)
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
     rows = bench.load_done(runs_path) if args.resume else []
     todo = bench.pending_runs(cases, args.configurations, args.repeats, rows)
     print(f"{len(rows)} runs kept, {len(todo)} to run", flush=True)
 
+    def write_summary() -> dict:
+        summary = {
+            "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **parameters,
+            "machine": {"platform": platform.platform(), "processor": platform.processor(),
+                        "cpu_count": os.cpu_count()},
+            "repeats": args.repeats,
+            "complete": len(rows) == len(cases) * len(args.configurations) * args.repeats,
+            "cases": [c["id"] for c in cases],
+            "per_configuration": bench.summarize(rows),
+        }
+        (results / "bench_summary.json").write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return summary
+
+    # Written before the first run too: an interrupted bench keeps its conditions.
+    write_summary()
     consecutive_outages = 0
     with runs_path.open("w", encoding="utf-8") as out:
         for row in rows:  # rewrite the kept runs first (errored ones are dropped)
@@ -87,22 +112,7 @@ def main() -> None:
                 print(stop, flush=True)
                 break
 
-    summary = {
-        "date": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "agent": agent_label,
-        "model": OLLAMA_MODEL,
-        "ollama_version": ollama_version(),
-        "temperature": 0,
-        "machine": {"platform": platform.platform(), "processor": platform.processor(),
-                    "cpu_count": os.cpu_count()},
-        "repeats": args.repeats,
-        "complete": len(rows) == len(cases) * len(args.configurations) * args.repeats,
-        "cases": [c["id"] for c in cases],
-        "per_configuration": bench.summarize(rows),
-    }
-    (results / "bench_summary.json").write_text(
-        json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(json.dumps(summary["per_configuration"], indent=2))
+    print(json.dumps(write_summary()["per_configuration"], indent=2))
 
 
 if __name__ == "__main__":
