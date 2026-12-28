@@ -83,6 +83,7 @@ Python and Node controller tests require no Ollama. `npm test` uses native Node 
 - `frontend/` — React dashboard, session controller and Node tests
 - `tests/security/` — authentication and access-control regression tests
 - `tests/attacks/` — simulated malicious tool-call tests
+- `tests/api/` — the dashboard code against a real running backend, with a scripted model (needs Node.js; skipped without it)
 - `docs/` — architecture, project proposal and authentication documentation
 - `.github/workflows/` — backend test CI
 
