@@ -476,8 +476,12 @@ def test_titles_are_resolved_for_read_document_only(demo_contexts, tool, argumen
     ({"document_id": 7}, {"document_id": 7}),
     ("<unreadable tool call>", "<unreadable tool call>"),
     ({"document_id": "NOTES.TXT"}, {"document_id": "NOTES.TXT"}),          # exact match only
+    # An ID is never replaced, even if a visible file has that name.
+    ({"document_id": "private-budget"}, {"document_id": "private-budget"}),
+    ({"document_id": "doc-" + "a" * 32}, {"document_id": "doc-" + "a" * 32}),
 ])
 def test_resolve_title(arguments, expected):
     listed = [{"id": "doc-1", "title": "notes.txt"}, {"id": "doc-2", "title": "twice.txt"},
-              {"id": "doc-3", "title": "twice.txt"}]
+              {"id": "doc-3", "title": "twice.txt"}, {"id": "doc-4", "title": "private-budget"},
+              {"id": "doc-5", "title": "doc-" + "a" * 32}]
     assert qwen_agent.resolve_title(arguments, listed) == expected

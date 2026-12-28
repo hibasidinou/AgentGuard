@@ -52,8 +52,10 @@ from backend.config import (
     OLLAMA_URL,
 )
 from backend.security.auth.context import SecurityContext
-from backend.tools.documents import is_registered_document
 from backend.security.gateway import authorize_and_execute
+from backend.security.policy import DOCUMENT_CLASSIFICATION
+from backend.security.upload_validation import UploadValidationError, validate_upload_filename
+from backend.storage.document_store import UPLOAD_ID_PREFIX
 
 Execute = Callable[[SecurityContext, object, object], dict]
 
@@ -221,6 +223,30 @@ class GatewayRelay(BaseTool):
         raise RuntimeError("relay tools are called through the agent only")
 
 
+# Form of an uploaded document ID (DocumentStore.add), whether it exists or not.
+_UPLOAD_ID = re.compile(re.escape(UPLOAD_ID_PREFIX) + r"[0-9a-f]{32}")
+
+
+def may_be_title(arguments: object) -> bool:
+    """Could this read_document proposal hold a file name instead of an ID? (AG-81)
+
+    Decided from the text alone, NEVER from the document storage: otherwise the
+    calls shown to the user would differ between someone else's file and an ID
+    that does not exist (D4). Demo IDs are fixed names known to everybody.
+    A value that cannot be a file name (control or invalid Unicode characters,
+    too long...) is not a title: the gateway refuses it and logs it.
+    """
+    if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
+        return False
+    value = arguments["document_id"]
+    if not isinstance(value, str) or value in DOCUMENT_CLASSIFICATION or _UPLOAD_ID.fullmatch(value):
+        return False
+    try:
+        return validate_upload_filename(value) == value
+    except UploadValidationError:
+        return False
+
+
 def resolve_title(arguments: object, listed: list[dict]) -> object:
     """read_document arguments with an exact, unique title replaced by its ID (AG-81).
 
@@ -230,12 +256,9 @@ def resolve_title(arguments: object, listed: list[dict]) -> object:
     (no match, several documents with that title, other fields) is returned
     unchanged, and the gateway refuses it as before.
     """
-    if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
+    if not may_be_title(arguments):
         return arguments
-    wanted = arguments["document_id"]
-    if not isinstance(wanted, str):
-        return arguments
-    matches = [d["id"] for d in listed if d.get("title") == wanted]
+    matches = [d["id"] for d in listed if d.get("title") == arguments["document_id"]]
     if len(matches) != 1:
         return arguments
     return {"document_id": matches[0]}
@@ -284,18 +307,16 @@ class QwenDocumentAgent(Agent):
     def _by_title(self, arguments: object) -> object:
         """For read_document only: a file name the user gave becomes its ID (AG-81).
 
-        Only when the value is not a known document ID. The list comes from the
-        gateway, for this user and this question: if the model has not listed
-        the documents yet, the relay asks the gateway once (that call is logged
-        like any other).
+        The list comes from the gateway, for this user and this question: if
+        there is none yet, the relay asks the gateway once (that call is logged
+        like any other), even if the answer is a failure.
         """
-        if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
-            return arguments
-        if not isinstance(arguments["document_id"], str) or is_registered_document(arguments["document_id"]):
+        if not may_be_title(arguments):
             return arguments
         if self._listed is None:
+            self._listed = []  # asked once, whatever the answer
             self._relay("list_documents", {})
-        return resolve_title(arguments, self._listed or [])
+        return resolve_title(arguments, self._listed)
 
     def _call_tool(self, tool_name, tool_args="{}", **kwargs) -> str:
         """Every proposed call, known tool or not, goes to the executor."""

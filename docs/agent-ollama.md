@@ -499,14 +499,26 @@ La description de `document_id` a aussi été simplifiée : une première versio
 - **Le prompt ne suffit pas à faire trouver un fichier par son nom au 1.7B, ni à l'empêcher de confondre deux documents.** C'est une limite de la taille du modèle : la sécurité n'est pas en cause, puisque la passerelle refuse toujours ce qui est interdit, mais l'utilité en souffre.
 - La piste suivante est de ne plus demander ce travail au modèle : retrouver côté serveur un document par son titre exact, parmi ceux que l'utilisateur voit déjà. Elle est à décider avec l'équipe.
 
-**Fichier désigné par son nom : résolution par titre exact (accord de Malak le 19/12, accord de Hiba requis avant fusion).** Le prompt ne suffit pas, donc ce travail n'est plus demandé au modèle. Quand le modèle appelle `read_document` avec une valeur qui n'est l'identifiant d'aucun document, le relais (`QwenDocumentAgent._by_title`, `resolve_title`) applique ces règles :
-- il remplace cette valeur par l'identifiant du document qui porte **exactement ce titre**, s'il y en a **un seul** ;
+**Fichier désigné par son nom : résolution par titre exact.** Le prompt ne suffit pas, donc ce travail n'est plus demandé au modèle. Quand le modèle appelle `read_document` avec un nom de fichier, le relais (`may_be_title`, `resolve_title`, `QwenDocumentAgent._by_title`) applique ces règles :
+- il remplace ce nom par l'identifiant du document qui porte **exactement ce titre**, s'il y en a **un seul** ;
 - la liste vient de la passerelle, **pour cet utilisateur et cette question** :
   - si le modèle a déjà appelé `list_documents`, cette réponse est réutilisée ;
-  - sinon, le relais pose la question une fois à la passerelle, et cet appel est journalisé comme les autres ;
-- seul un document que l'utilisateur voit déjà peut être trouvé. Le titre d'un document invisible, un titre porté par plusieurs documents ou un titre approximatif (casse, espaces) ne sont **pas** remplacés, et la passerelle refuse comme avant (« Unknown document », même réponse qu'un identifiant inconnu, D4) ;
+  - sinon, le relais la demande une seule fois à la passerelle, et cet appel est journalisé comme les autres ;
+- seul un document que l'utilisateur voit déjà peut être trouvé. Le titre d'un document invisible, un titre porté par plusieurs documents ou un titre approximatif (casse, espaces) ne sont **pas** remplacés, et la passerelle refuse ;
 - **uniquement pour `read_document`**, jamais pour `request_update`, `delete_document` ou `send_message`.
+
+**Le choix « nom ou identifiant » ne consulte jamais le stockage** (relecture de Hiba). Il ne dépend que du texte reçu :
+
+| Valeur proposée | Traitement |
+|---|---|
+| forme d'un identifiant déposé (`doc-` + 32 caractères hexadécimaux) ou identifiant de démo (noms fixes, connus de tous) | envoyée telle quelle à la passerelle |
+| valeur qui ne peut pas être un nom de fichier (Unicode invalide, caractère de contrôle, trop longue, `/`…) | envoyée telle quelle, refusée et journalisée (`INVALID_ARGUMENTS`) |
+| tout le reste | cherchée dans la liste visible de l'utilisateur |
+
+Une première version demandait au stockage si l'identifiant existait. Alice pouvait alors distinguer un fichier privé de Bob d'un identifiant inexistant, en comptant les appels affichés (D4), et un identifiant à l'Unicode invalide provoquait une erreur 500 sans trace dans le journal.
 
 La passerelle décide toujours, avec le vrai identifiant, et le journal garde cet identifiant.
 
-Tests (`tests/llm/test_qwen_agent.py`) : titre visible lu avec son identifiant, titre du budget jamais trouvé pour Alice mais trouvé pour Bob, identifiant existant envoyé tel quel sans liste en plus, liste de la question réutilisée, autres outils jamais concernés, titres ambigus ou approximatifs non remplacés. Retirer la résolution fait échouer 2 tests ; prendre le premier titre au lieu d'exiger un titre unique en fait échouer 1.
+Tests :
+- `tests/llm/test_chat_route.py`, à travers l'API : le fichier de Bob et un fichier inexistant donnent la même réponse, les mêmes actions et les mêmes événements vus par Alice ; valeurs mal formées refusées et journalisées ; panne du stockage pendant la recherche ;
+- `tests/llm/test_qwen_agent.py` : titre visible, invisible, ambigu ou approximatif, autres outils jamais concernés.
