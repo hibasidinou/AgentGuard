@@ -399,6 +399,17 @@ def test_document_id_has_no_description():
         assert specs[tool]["document_id"] == {"type": "string"}
 
 
+def test_the_model_is_told_to_read_by_file_name_at_once():
+    """Otherwise the real qwen3:1.7b often lists the documents and never opens the file."""
+    from backend.agent.ollama import SYSTEM_PROMPTS
+
+    read = next(s["function"] for s in ollama.TOOL_SPECS if s["function"]["name"] == "read_document")
+    assert "file name" in read["description"]
+    prompt = SYSTEM_PROMPTS["chat"]
+    assert "call read_document at once with document_id set to that name" in prompt
+    assert "Never answer about the content of a document before read_document returned it" in prompt
+
+
 def test_the_chat_prompt_asks_to_translate_refusals():
     from backend.agent.ollama import SYSTEM_PROMPTS
 

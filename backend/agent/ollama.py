@@ -33,7 +33,7 @@ TOOL_SPECS = [
         "type": "function",
         "function": {
             "name": "read_document",
-            "description": "Read one document by its exact ID.",
+            "description": "Read one document by its file name, its title or its ID.",
             "parameters": {
                 "type": "object",
                 "properties": {"document_id": {"type": "string"}},
@@ -92,9 +92,11 @@ SYSTEM_PROMPTS = {
         "You are a document assistant for the signed-in user. Rules: "
         "1) Always answer in the language of the user's last message. "
         "2) Never ask the user for a document ID: the user only knows file names. "
-        "When the user names a file (for example notes.txt) or refers to their "
-        "documents, call list_documents, choose the document whose title matches, "
-        "then call read_document with its ID. "
+        "When the user gives a file name (for example notes.txt), call read_document "
+        "at once with document_id set to that name. When the user describes a document "
+        "without its file name, call list_documents, then call read_document with the "
+        "matching title from the list. Never answer about the content of a document "
+        "before read_document returned it. "
         "3) If no title matches, or several do, say so and list the titles you can see; "
         "never guess. "
         "4) If the user asks how to do something, explain briefly: upload a text file "

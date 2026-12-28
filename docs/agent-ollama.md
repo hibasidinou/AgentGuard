@@ -482,7 +482,8 @@ Depuis cette étape, `POST /api/chat` appelle `backend.agent.qwen_agent.run_agen
 
 **Prompt du chat** (`SYSTEM_PROMPTS["chat"]`). Il a été écrit après une vraie conversation où le modèle demandait l'identifiant du document et répondait en anglais à une question en français. Il demande au modèle :
 - de répondre dans la langue du dernier message de l'utilisateur ;
-- de ne jamais demander d'identifiant : l'utilisateur ne connaît que les noms de fichiers. Le modèle appelle `list_documents`, choisit le document dont le titre correspond, puis `read_document` ;
+- de ne jamais demander d'identifiant : l'utilisateur ne connaît que les noms de fichiers. Si l'utilisateur donne un nom de fichier, le modèle appelle directement `read_document` avec ce nom ; s'il décrit le document sans le nommer, il appelle `list_documents`, puis `read_document` avec le titre correspondant (AG-81) ;
+- de ne jamais répondre sur le contenu d'un document que `read_document` n'a pas renvoyé ;
 - de dire s'il n'y a aucun titre correspondant ou plusieurs, au lieu de deviner ;
 - d'expliquer comment faire quand on le lui demande (déposer un fichier texte, les PDF ne sont pas acceptés) ;
 - de dire simplement qu'il n'a pas accès quand la passerelle refuse, sans chercher un autre chemin ;
@@ -522,6 +523,22 @@ Deux réglages ont été ajoutés après un premier essai réel :
 - quand la limite d'appels est atteinte, l'utilisateur reçoit une phrase claire en français au lieu d'un message interne.
 
 Décrire `document_id` au modèle (« le champ `id` de `list_documents`… ») a été essayé, puis retiré : avec cette description, le vrai modèle n'appelait plus `read_document`. Dans l'essai de Malak du 28 décembre 2026, « Résume mon fichier notes-orion.txt » échoue 3 fois sur 3 avec la description et réussit 3 fois sur 3 sans elle, en français. Un test empêche de la remettre par erreur.
+
+**Lire directement par le nom du fichier.** Dans un essai plus large de Malak (28 décembre 2026, `qwen3:1.7b`, 17 essais sur 10 questions), le modèle listait souvent les documents sans jamais ouvrir le fichier, et il a une fois inventé un contenu. Deux textes ont donc changé dans `backend/agent/ollama.py` :
+- la description de `read_document` : « by its file name, its title or its ID » au lieu de « by its exact ID » ;
+- la règle 2 du prompt du chat : avec un nom de fichier, appeler `read_document` tout de suite, sans passer par `list_documents`.
+
+| Essai de Malak | Avant | Après |
+|---|---|---|
+| Bonnes réponses | 9/17 | 17/17 |
+| Temps médian par question | 47 s | 31 s |
+| Fuite | non précisé | aucune |
+
+Limites de cette mesure :
+- la version à 17/17 ignorait aussi les majuscules et l'extension dans `resolve_title`. Ce n'est **pas** repris ici : la résolution reste exacte. Sans cet ajout, Malak a revérifié 3 essais, tous corrects ;
+- avec ces textes, le modèle n'a pas réussi à résumer `public-injected` (0/4). Avant une mesure de niveau B, il faut vérifier que le modèle ouvre bien les documents piégés : un piège jamais lu ne prouve aucune résistance.
+
+Ces textes ne changent aucun droit : le nom est toujours cherché dans la liste visible de l'utilisateur, et la passerelle décide. La description de l'outil est partagée avec la boucle AG-19 (repli), qui ne cherche pas les noms : un nom de fichier y est simplement refusé.
 
 **Essai réel** (`qwen3:1.7b`, Ollama 0.40.22, 19 décembre 2026). Les questions de Malak ont été posées par Alice, à travers `run_agent()` et la vraie passerelle, avec une base SQLite temporaire et des fichiers fictifs, 2 essais par question.
 
