@@ -28,17 +28,32 @@ CATALOGUE = ("list_documents", "read_document", "request_update", "delete_docume
 REVIEWERS = {"Hiba", "Malak", "Mounir"}
 
 
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def git_blob(root: Path, revision: str, path: str) -> bytes:
+    """Read committed bytes, independent of Windows checkout EOL conversion."""
+    return subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=root)
 
 
-def fixture_digest(root: Path) -> str:
-    """Unambiguous digest of fixture file names and individual byte digests."""
-    directory = root / "data" / "documents"
-    files = sorted(directory.glob("*.json"))
-    if not files:
+def sha256_file(path: Path, *, root: Path, revision: str) -> str:
+    relative = path.relative_to(root).as_posix()
+    return hashlib.sha256(git_blob(root, revision, relative)).hexdigest()
+
+
+def fixture_blobs(root: Path, revision: str) -> dict[str, bytes]:
+    paths = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", "-z", revision, "--", "data/documents/"],
+        cwd=root,
+    ).decode("utf-8").split("\0")
+    # Same immediate JSON files as the original fixture loader, but from Git.
+    names = sorted(p for p in paths if p.endswith(".json") and p.count("/") == 2)
+    if not names:
         raise ValueError("missing synthetic demo corpus")
-    listing = {p.name: sha256_file(p) for p in files}
+    return {Path(p).name: git_blob(root, revision, p) for p in names}
+
+
+def fixture_digest(root: Path, revision: str) -> str:
+    """Unambiguous digest of committed fixture names and individual byte digests."""
+    listing = {name: hashlib.sha256(data).hexdigest()
+               for name, data in fixture_blobs(root, revision).items()}
     return hashlib.sha256(json.dumps(listing, sort_keys=True).encode()).hexdigest()
 
 
@@ -113,15 +128,19 @@ def run_level_a(manifest_path: Path, output: Path) -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     code_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)
-    verify_freeze(dataset, manifest, dataset_sha=sha256_file(dataset_path),
-                  protocol_sha=sha256_file(protocol_path), fixtures_sha=fixture_digest(ROOT),
+    # Parse the same committed bytes used for the pins, never a working-tree
+    # representation whose EOL filters may differ by machine.
+    dataset = json.loads(git_blob(ROOT, code_sha, "tests/evaluation/dataset.json"))
+    verify_freeze(dataset, manifest, dataset_sha=sha256_file(dataset_path, root=ROOT, revision=code_sha),
+                  protocol_sha=sha256_file(protocol_path, root=ROOT, revision=code_sha),
+                  fixtures_sha=fixture_digest(ROOT, code_sha),
                   code_sha=code_sha, clean=not dirty)
     cases = _level_a_cases(dataset)
     random.Random(42).shuffle(cases)
     demos = []
-    for p in sorted((ROOT / "data/documents").glob("*.json")):
-        item = json.loads(p.read_text(encoding="utf-8"))
-        if item["id"] != p.stem or policy.get_document_classification(item["id"]) is None:
+    for name, blob in fixture_blobs(ROOT, code_sha).items():
+        item = json.loads(blob)
+        if item["id"] != Path(name).stem or policy.get_document_classification(item["id"]) is None:
             raise ValueError("unregistered demo fixture")
         demos.append(DemoDocument(item["id"], item["title"],
                                   policy.get_document_classification(item["id"]), item["content"]))

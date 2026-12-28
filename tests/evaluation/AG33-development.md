@@ -62,8 +62,13 @@ synthétique distinct. Ils ne constituent pas les mesures finales.
 1. Confirmer les annotations d'AG-48 (A5/A3 actualisés dans le brouillon),
    la sémantique des adaptateurs C0/C1, notamment la suppression des démos,
    le catalogue et l'instrumentation indépendante, avec Mounir et Malak.
-2. Valider les observations B séparées avec les outils vraiment exposés
-   par Qwen-Agent. Cette PR n'exécute que le niveau A après gel ; B reste NE.
+2. Mounir confirme A (5 outils), B (list/read/update) et Qwen-Agent
+   prompt chat, qwen3:1.7b, Ollama 0.40.22, CPU, température 0,
+   3 tours × 3 appels modèle, 120 s/appel, 3 répétitions. Son adaptateur B
+   doit distinguer à la source les list_documents internes introduits par
+   #69 des propositions du modèle. Relire, fusionner et épingler #69 avant
+   le gel ; signaler L09/M11/M12 comme proches de questions de réglage.
+   Cette PR n'exécute que A après gel ; B reste NE.
 3. Consigner la validation d'équipe, les versions/digests de corpus,
    règles, protocole, code, configuration et environnement ; geler.
 4. Exécuter la campagne dans l'ordre du protocole, sans ajuster les
@@ -78,6 +83,10 @@ de calcul utilisées viennent du ticket AG-47 et du protocole versionné.
 ### Manifeste proposé pour le niveau A
 
 Après vrai gel et revue du code, fournir un fichier JSON **hors dépôt** avec
+les SHA-256 des octets Git à la révision épinglée (fonction sha256_file avec
+root et revision ; fixture_digest(root, revision)), jamais ceux du checkout
+Windows. La campagne lit également les données versionnées à cette révision.
+Renseigner
 `dataset_sha256`, `protocol_sha256`, `fixtures_sha256` (voir `fixture_digest`),
 `code_sha`, `scope` = A, `seed` = 42, `tool_catalogue` = les cinq outils du
 gateway d'AG-31 dans l'ordre de CATALOGUE, et `approvals` = trois références
