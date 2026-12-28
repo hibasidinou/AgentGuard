@@ -1,10 +1,13 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { createSessionController } from './session.js';
 import { readTheme, saveTheme } from './theme.js';
+import { COPYRIGHT, PROJECT, USAGE } from './about.js';
+import About from './components/About.jsx';
 import Approvals from './components/Approvals.jsx';
 import AuditLog from './components/AuditLog.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import DocumentsPanel from './components/DocumentsPanel.jsx';
+import Icon from './components/Icon.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
 import SecurityTest from './components/SecurityTest.jsx';
 import Sidebar from './components/Sidebar.jsx';
@@ -24,7 +27,7 @@ function Login({ controller, state, theme, onTheme }) {
   }
   return (
     <main className="login">
-      <h1>AgentGuard</h1>
+      <h1><Icon name="shield" size={38} />AgentGuard</h1>
       <p>An AI assistant for your documents. Every action it takes is checked first.</p>
       <section className="panel">
         <h2>Sign in</h2>
@@ -38,7 +41,7 @@ function Login({ controller, state, theme, onTheme }) {
         {state.notice && <p role="status">{state.notice}</p>}
       </section>
       <ThemeButton theme={theme} onToggle={onTheme} />
-      <footer>University prototype. Do not use real confidential data.</footer>
+      <footer>{COPYRIGHT}<br />{PROJECT}. {USAGE}</footer>
     </main>
   );
 }
@@ -52,9 +55,9 @@ function Workspace({ controller, state, theme, onTheme }) {
   return (
     <div className="app">
       <Sidebar controller={controller} state={state} view={view} onView={show} open={menuOpen} theme={theme} onTheme={onTheme} />
-      {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} />}
+      <div className={menuOpen ? 'backdrop open' : 'backdrop'} onClick={() => setMenuOpen(false)} />
       <main className="content">
-        <button type="button" className="quiet menu-button" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰ Menu</button>
+        <button type="button" className="quiet menu-button" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Icon name="menu" />Menu</button>
         {admin ? <>
           {view === 'activity' && <div className="page"><AuditLog controller={controller} state={state} /></div>}
           {view === 'security' && <div className="page"><SecurityTest controller={controller} state={state} /></div>}
@@ -64,7 +67,8 @@ function Workspace({ controller, state, theme, onTheme }) {
           {view === 'approvals' && <div className="page"><Approvals controller={controller} state={state} /></div>}
           {view === 'documents' && <div className="page"><DocumentsPanel controller={controller} state={state} /></div>}
         </>}
-        {view === 'profile' && <div className="page"><ProfilePanel state={state} /></div>}
+        {view === 'profile' && <div className="page"><ProfilePanel controller={controller} state={state} theme={theme} onTheme={onTheme} /></div>}
+        {view === 'about' && <div className="page"><About /></div>}
       </main>
     </div>
   );

@@ -266,7 +266,9 @@ test('approval outcomes and "yes" attempts are kept, then cleared on logout', as
 test('chat keeps the user question and the answer in the conversation', async t => {
   const f = setup(t, { '/api/chat': () => json({ answer: 'Here is the summary.', actions: [] }) });
   await f.login(); await f.controller.chat('What is in my file?');
-  assert.deepEqual(f.snapshot().conversation, [
+  const [question, { duration, ...answer }] = f.snapshot().conversation;
+  assert.ok(duration >= 0);
+  assert.deepEqual([question, answer], [
     { role: 'user', text: 'What is in my file?' },
     { role: 'agent', result: { answer: 'Here is the summary.', actions: [] } },
   ]);
@@ -283,7 +285,7 @@ test('empty prompt is not sent', async t => {
 test('chat error is shown in the conversation without the server text', async t => {
   const f = setup(t, { '/api/chat': () => json({ detail: 'secret detail' }, 503) });
   await f.login(); await f.controller.chat('hello');
-  assert.deepEqual(f.snapshot().conversation[1], { role: 'agent', result: { error: chatErrorMessage(503) } });
+  assert.deepEqual(f.snapshot().conversation[1].result, { error: chatErrorMessage(503) });
   assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
 });
 
@@ -401,4 +403,14 @@ test('security test: a refusal or a network error gives a message, never old res
     assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
   }
   answer = () => json({}, 401); await f.controller.runSecurityTest(); assert.equal(f.snapshot().status, 'anonymous');
+});
+
+test('the time of an answer is counted, and all conversations can be erased at once', async t => {
+  const wait = deferred(); const f = setup(t, { '/api/chat': () => wait.promise }); await f.login();
+  assert.ok(f.snapshot().sessionEndsAt > f.snapshot().sessionStartedAt);
+  const asked = f.controller.chat('question'); assert.equal(typeof f.snapshot().askedAt, 'number');
+  wait.resolve(json({ answer: 'ok', actions: [] })); await asked;
+  assert.equal(f.snapshot().askedAt, null); assert.ok(f.snapshot().conversation[1].duration >= 0);
+  f.controller.clearConversations();
+  assert.deepEqual([f.snapshot().conversations, f.snapshot().conversation, f.snapshot().conversationId], [[], [], null]);
 });

@@ -255,7 +255,11 @@ def create_app() -> FastAPI:
         description=(
             "Backend of AgentGuard: a document assistant whose tool calls are checked "
             "by deterministic security rules. Sign in with `POST /api/auth/login`, "
-            "then send `Authorization: Bearer <token>` to the other routes."
+            "then send `Authorization: Bearer <token>` to the other routes.\n\n"
+            "© 2026 AgentGuard: Malak BELKHO, Mounir MERGHICH, Hiba SIDINOU. "
+            "Student project (PFS), GCDSTE, ENSA Marrakech.\n\n"
+            "Academic use only. Local demonstration with fictional users and documents: "
+            "do not use real confidential data. Ask the authors before reusing it."
         ),
         lifespan=lifespan,
     )

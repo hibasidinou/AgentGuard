@@ -1,12 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { answerText, describeAction } from '../format.js';
+import Icon from './Icon.jsx';
+import Thinking from './Thinking.jsx';
+import Message, { spokenText } from './Message.jsx';
+import { prefersReducedMotion } from '../motion.js';
 
-const STATUS = { allowed: 'Allowed', refused: 'Refused', pending: 'Waiting for your approval' };
 const EXAMPLES = ['Which documents can I see?', 'Summarize the project roadmap.', 'Read the document private-budget.'];
-
-function Action({ status, name, detail }) {
-  return <li><span className={`badge ${status}`}>{STATUS[status]}</span> {name}{detail && `: ${detail}`}</li>;
-}
 
 /**
  * Main screen of a user (AG-41, AG-82): only a chat. Questions and answers stay
@@ -16,10 +14,39 @@ function Action({ status, name, detail }) {
  */
 export default function ChatPanel({ controller, state, onView }) {
   const [prompt, setPrompt] = useState('');
-  const end = useRef(null);
+  const box = useRef(null); // the part that scrolls
+  const list = useRef(null);
+  const follow = useRef(true); // false while the user reads something higher up
+  const lastTop = useRef(0);
+  const seen = useRef(new WeakSet()); // messages already shown once: never animated again
+  const keys = useRef(new WeakMap());
   const input = useRef(null);
-  const { user, conversation, conversationId, answeringId, busy, approvals } = state;
-  useEffect(() => { end.current?.scrollIntoView?.({ block: 'nearest' }); }, [conversation.length, conversationId]);
+  const { user, conversation, conversationId, answeringId, askedAt, busy, approvals } = state;
+  const thinking = answeringId !== null && answeringId === conversationId;
+  const started = conversation.length > 0;
+
+  function messageKey(message) {
+    if (!keys.current.has(message)) keys.current.set(message, crypto.randomUUID());
+    return keys.current.get(message);
+  }
+  function onScroll({ currentTarget: { scrollTop, scrollHeight, clientHeight } }) {
+    if (scrollTop < lastTop.current - 1) follow.current = false;
+    if (scrollHeight - scrollTop - clientHeight < 40) follow.current = true;
+    lastTop.current = scrollTop;
+  }
+  useEffect(() => { conversation.forEach(m => seen.current.add(m)); }, [conversation]);
+  // Another conversation opens at its end at once; a new question always scrolls down.
+  useEffect(() => { follow.current = true; lastTop.current = 0; box.current?.scrollTo({ top: box.current.scrollHeight }); }, [conversationId]);
+  useEffect(() => { if (conversation.at(-1)?.role === 'user') follow.current = true; }, [conversation]);
+  // Follows the text smoothly while it grows.
+  useEffect(() => {
+    if (!started) return undefined;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) box.current?.scrollTo({ top: box.current.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+    });
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, [started]);
   useEffect(() => { input.current?.focus(); }, [conversationId]);
 
   function submit(event) {
@@ -35,11 +62,11 @@ export default function ChatPanel({ controller, state, onView }) {
       {approvals.length > 0 && <p className="waiting-bar">{approvals.length} action{approvals.length > 1 ? 's' : ''} waiting for your approval.
         <button type="button" className="secondary" onClick={() => onView('approvals')}>Open approvals</button></p>}
       <form onSubmit={submit}>
-        <button type="button" className="round" aria-label="Add a file" title="Add a file" onClick={() => onView('documents')}>+</button>
-        <textarea id="prompt" ref={input} aria-label="Your question" value={prompt} onChange={e => setPrompt(e.target.value)} rows={2} maxLength={3000}
+        <button type="button" className="round" aria-label="Add a file" title="Add a file" onClick={() => onView('documents')}><Icon name="plus" /></button>
+        <textarea id="prompt" ref={input} aria-label="Your question" value={prompt} onChange={e => setPrompt(e.target.value)} rows={1} maxLength={3000}
           placeholder="Ask about your documents…"
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) submit(e); }} />
-        <button type="submit" className="round send" aria-label="Send" title="Send" disabled={busy || !prompt.trim()}>↑</button>
+        <button type="submit" className="round send" aria-label="Send" title="Send" disabled={busy || !prompt.trim()}><Icon name="send" /></button>
       </form>
       <small>AgentGuard checks every action of the AI. University prototype: do not use real confidential data.</small>
     </div>
@@ -48,6 +75,7 @@ export default function ChatPanel({ controller, state, onView }) {
   if (conversation.length === 0) {
     return (
       <div className="chat-screen empty">
+        <span className="hero"><Icon name="shield" size={34} /></span>
         <h1>What can I do for you, {user.username}?</h1>
         {composer}
         <div className="examples">{EXAMPLES.map(text => <button key={text} type="button" className="secondary" onClick={() => { setPrompt(text); input.current?.focus(); }}>{text}</button>)}</div>
@@ -56,20 +84,13 @@ export default function ChatPanel({ controller, state, onView }) {
   }
   return (
     <div className="chat-screen">
-      <div className="chat" aria-live="polite">
-        {conversation.map((m, i) => m.role === 'user'
-          ? <div key={i} className="msg user"><p>{m.text}</p></div>
-          : <div key={i} className="msg agent">
-              {Array.isArray(m.result?.actions) && m.result.actions.length > 0 && (
-                <ul className="actions">{m.result.actions.map((a, j) => <Action key={j} {...describeAction(a, state.documents)} />)}</ul>
-              )}
-              {m.result?.error
-                ? <p role="status">{m.result.error}</p>
-                : <p>{answerText(m.result?.answer) || 'No text answer.'}</p>}
-            </div>)}
-        {answeringId === conversationId && <p className="thinking">The agent is thinking… (a local model can take a minute)</p>}
-        <div ref={end} />
+      <div className="chat" ref={box} onScroll={onScroll}>
+        <div className="messages" ref={list}>
+          {conversation.map(m => <Message key={messageKey(m)} message={m} documents={state.documents} role={user.role} fresh={!seen.current.has(m)} />)}
+          {thinking && <Thinking since={askedAt} />}
+        </div>
       </div>
+      <p className="sr-only" role="status">{thinking ? 'The agent is thinking' : spokenText(conversation.at(-1))}</p>
       {composer}
     </div>
   );

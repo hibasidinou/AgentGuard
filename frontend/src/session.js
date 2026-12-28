@@ -18,7 +18,8 @@ const NO_ACTIVITY = { events: [], eventAlerts: {}, alerts: [], approvalOutcomes:
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
     result: null, resultSource: null, ...NO_ACTIVITY, eventsBusy: false, eventsError: '',
-    conversations: [], conversationId: null, conversation: [], answeringId: null,
+    conversations: [], conversationId: null, conversation: [], answeringId: null, askedAt: null,
+    sessionStartedAt: null, sessionEndsAt: null,
     securityChecks: null, securityBusy: false, securityError: '', documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
     approvals: [], approvalsError: '', approvalBusy: false, approvalLocked: false, approvalNotice: '', approvalContent: null };
 }
@@ -108,7 +109,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
         throw new Error('Identity not verified');
       }
       session = { token, deadline };
-      publish({ ...initial('authenticated'), sessionVersion: version,
+      publish({ ...initial('authenticated'), sessionVersion: version, sessionStartedAt: started, sessionEndsAt: deadline,
         user: { username: identity.data.username, role: identity.data.role } });
       armExpiry(version);
       void loadEvents();
@@ -222,11 +223,13 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
       id = ++lastConversation;
       showConversation([{ id, title: conversationTitle(prompt), messages: [] }, ...snapshot.conversations].slice(0, MAX_CONVERSATIONS), id);
     }
-    addMessage(id, { role: 'user', text: prompt }, { answeringId: id });
-    await send('/api/chat', { prompt }, result => addMessage(id, { role: 'agent', result }, { answeringId: null }));
+    const askedAt = now();
+    addMessage(id, { role: 'user', text: prompt }, { answeringId: id, askedAt });
+    await send('/api/chat', { prompt }, result => addMessage(id, { role: 'agent', result, duration: now() - askedAt }, { answeringId: null, askedAt: null }));
   }
 
   function newConversation() { showConversation(snapshot.conversations, null); }
+  function clearConversations() { showConversation([], null); }
   function openConversation(id) {
     if (snapshot.conversations.some(c => c.id === id)) showConversation(snapshot.conversations, id);
   }
@@ -370,7 +373,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     login, logout, loadEvents, loadDocuments, upload, chat, checkExpiry,
-    newConversation, openConversation, deleteConversation, runSecurityTest,
+    newConversation, openConversation, deleteConversation, clearConversations, runSecurityTest,
     loadApprovals, answerApproval, hideApprovalContent,
     // One call without the AI: no button since AG-82, used by the end-to-end tests.
     simulate: documentId => send('/api/simulate', { tool: 'read_document', arguments: { document_id: documentId } }),

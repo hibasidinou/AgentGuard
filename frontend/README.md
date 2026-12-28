@@ -6,7 +6,7 @@ First provision the fictional Alice/Bob accounts and configure the backend signi
 
 - Sign in using a provisioned account. `/api/auth/me` supplies the displayed username and role; the server alone authorizes actions.
 - The JWT is held in memory, sent as `Authorization: Bearer` to the API, and discarded on logout, expiration or page reload/navigation. There is no browser-persistent token or refresh token. Browser password-manager behavior is separate from JWT storage.
-- Users get a chat with a side panel (conversations, approvals, documents, profile). The admin gets Activity and Security test only (AG-82).
+- Users get a chat with a side panel (conversations, approvals, documents, user menu). The admin gets Activity and Security test only (AG-82).
 - Conversations stay in memory and are erased on logout or reload. The model sees one question at a time. Only the light or dark choice is saved in the browser.
 - The agent and the security test use authenticated requests without identity fields.
 - Logout clears local data immediately and calls the server to revoke the session. If revocation cannot be confirmed, the interface says so. Reloading or navigating away does not revoke the server session; an unrevoked session can remain valid until expiration.
