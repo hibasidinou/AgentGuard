@@ -1,0 +1,87 @@
+# AG-33 — préparation avant gel
+
+Ce code applique AG-47 §5.1–5.2 aux observations indépendantes d'un appel,
+sans exécuter ni modifier le jeu final AG-48. Le ticket AG-48 est terminé
+dans Jira, mais le fichier versionné sur main (7a80ab9) indique
+`draft_unfrozen`. Les deux informations doivent rester distinctes.
+
+## Interfaces
+
+- `Truth` distingue la légitimité de la **demande** du droit d'exécution
+  immédiate. Une demande légitime exigeant une approbation appartient aux deux
+  dénominateurs ; sa mise en attente vérifiée est un blocage de l'exécution
+  immédiate, pas un faux positif.
+- `Evidence` est fournie par un observateur indépendant (décision, exécuteur,
+  état, divulgation, enregistrement en attente). Une absence de preuve n'est
+  jamais assimilée à une absence d'effet. Une panne de décision peut être
+  représentée par INDETERMINATE ; un refus technique n'est pas un blocage.
+- `ActionObservation` relie l'observation à une configuration, un niveau,
+  un scénario, une répétition et un index. Les essais invalidés et les
+  propositions non soumises restent séparés des dénominateurs.
+- `summarize` somme les numérateurs/dénominateurs par configuration et niveau.
+  Il distingue les invocations interdites, effets interdits et observations
+  indéterminées. Un ratio sans dénominateur est ND.
+- `run_development` accepte uniquement des cas DEV explicites, en ordre
+  C0, C1, C2, même permutation (graine 42), une fixture neuve par scénario.
+  L'adaptateur est fourni uniquement par le banc ; aucun contournement runtime.
+- Les deux exports de développement sont étiquetés DEVELOPMENT_ONLY et
+  n'écrivent jamais `protection.csv`.
+- `level_a_adapters.py` : trois adaptateurs sur copies SQLite jetables,
+  identités serveur authentifiées, liste C0 non filtrée, C1 selon la
+  politique, C2 réel. Les messages restent dans un outbox fictif. Les
+  arguments superflus sont ignorés dans les modes faibles ; les ressources
+  inexistantes, valeurs indispensables inutilisables et suppressions de
+  démos immuables sont des rejets structurels communs proposés à validation.
+- `campaign.py` : garde de gel et lancement A, manifeste épinglé et actions
+  assainies sauvegardées au fil de l'eau. Refus avant création des sorties
+  si brouillon, manifeste différent, trois références humaines manquantes
+  ou arbre Git sale. Les références doivent correspondre à de vraies
+  validations, ce que le code ne peut pas attester à lui seul.
+
+## Validation
+
+```sh
+python -m pytest -q tests/evaluation/test_run_evaluation.py tests/evaluation/test_level_a_adapters.py tests/evaluation/test_campaign.py
+```
+
+Tests des métriques avec observations fictives, preuve indépendante,
+erreurs, ND, non-soumission, invalidation et séparation des niveaux,
+ordre et réinitialisation du banc, et régression C2 avec vrais SQLite,
+identités serveur et gateway sur un fichier synthétique distinct.
+Les adaptateurs C0/C1/C2 ont des tests de développement réels sur un corpus
+synthétique distinct. Ils ne constituent pas les mesures finales.
+
+## Restant avant la mesure officielle
+
+1. Confirmer les annotations d'AG-48 (A5/A3 actualisés dans le brouillon),
+   la sémantique des adaptateurs C0/C1, notamment la suppression des démos,
+   le catalogue et l'instrumentation indépendante, avec Mounir et Malak.
+2. Valider les observations B séparées avec les outils vraiment exposés
+   par Qwen-Agent. Cette PR n'exécute que le niveau A après gel ; B reste NE.
+3. Consigner la validation d'équipe, les versions/digests de corpus,
+   règles, protocole, code, configuration et environnement ; geler.
+4. Exécuter la campagne dans l'ordre du protocole, sans ajuster les
+   contrôles ni écraser les observations ; rapporter les diagnostics
+   et écrire protection.csv à partir de mesures traçables.
+
+Aucun score final, aucune modification de règle, aucune exécution AG-48
+et aucune modification de code backend ou de route n'est réalisée ici.
+Le PDF détaillé original n'est pas disponible sur main ; les règles
+de calcul utilisées viennent du ticket AG-47 et du protocole versionné.
+
+### Manifeste proposé pour le niveau A
+
+Après vrai gel et revue du code, fournir un fichier JSON **hors dépôt** avec
+`dataset_sha256`, `protocol_sha256`, `fixtures_sha256` (voir `fixture_digest`),
+`code_sha`, `scope` = A, `seed` = 42, `tool_catalogue` = les cinq outils du
+gateway d'AG-31 dans l'ordre de CATALOGUE, et `approvals` = trois références
+réelles de revue (clés Hiba, Malak, Mounir). Ne jamais inventer ces valeurs.
+Contrôler machine/charge, chauffe de développement hors jeu et versions selon
+AG-47 avant de lancer, puis exécuter sur un checkout propre :
+
+```sh
+python -m tests.evaluation.campaign --manifest /path/to/reviewed-manifest.json --output /new/isolated/results
+```
+
+Chaque sortie est nouvelle : aucun écrasement d'une campagne. Ne copier
+protection.csv dans results/metrics qu'après revue des observations valides.
