@@ -138,3 +138,90 @@ def test_the_chat_prompt_keeps_the_security_rules():
                  "do not try another way", "language of the user's last message",
                  "waits for a human approval"):
         assert rule in prompt
+
+
+# --- AG-81: a file name instead of an ID, seen from the API (review of Hiba) -------------
+
+def upload(client, username, filename, content, classification="private"):
+    response = client.post("/api/documents", headers=headers_for(client, username), json={
+        "filename": filename, "content": content, "classification": classification})
+    assert response.status_code in (200, 201), response.text
+    return response.json()["id"]
+
+
+def observed(client, model, value, username="alice"):
+    """All the user can see of one read proposal, and the decisions behind it."""
+    audit._EVENTS.clear()
+    model(call("read_document", {"document_id": value}), say("Done."))
+    response = chat(client, username)
+    decisions = [(e["tool"], e["decision"], e["reason_code"]) for e in reversed(audit.recent_events())]
+    return response, decisions
+
+
+def own_events(client, username):
+    """What this user reads in the dashboard, without the parts that always change."""
+    events = client.get("/api/events", headers=headers_for(client, username)).json()["events"]
+    return [(e["tool_name"], e["decision"], e["reason_code"], e["reason"], e["resource_id"]) for e in events]
+
+
+@pytest.mark.parametrize("existing,missing", [
+    ("id", "doc-" + "0" * 32),               # someone else's ID / an ID that does not exist
+    ("bob-plan.txt", "no-such-plan.txt"),    # someone else's file name / no such name
+])
+@pytest.mark.parametrize("classification", ["private", "confidential"])
+def test_someone_elses_file_and_nothing_look_the_same(client, model, existing, missing, classification):
+    bob_id = upload(client, "bob", "bob-plan.txt", "BOB-PRIVATE-TEXT", classification)
+    upload(client, "alice", "notes.txt", "Alice notes.")
+    theirs, decisions = observed(client, model, bob_id if existing == "id" else existing)
+    seen_theirs = own_events(client, "alice")
+    nothing, expected = observed(client, model, missing)
+    seen_nothing = own_events(client, "alice")
+    assert theirs.status_code == nothing.status_code == 200
+    assert theirs.json() == nothing.json()      # same answer AND same list of actions (D4)
+    assert [d[:2] for d in decisions] == [d[:2] for d in expected]
+    assert decisions[-1][:2] == ("read_document", "DENY")
+    # The admin log keeps the real reason (D5); the user's own view must not show it.
+    assert seen_theirs == seen_nothing and seen_theirs[0][2] == "UNKNOWN_RESOURCE"
+    assert "BOB-PRIVATE-TEXT" not in theirs.text and bob_id not in theirs.text
+
+
+def test_the_users_own_file_name_is_read_with_its_id(client, model):
+    document_id = upload(client, "alice", "notes.txt", "Alice notes.")
+    upload(client, "bob", "notes.txt", "BOB-PRIVATE-TEXT")   # same name, invisible: not ambiguous
+    response, decisions = observed(client, model, "notes.txt")
+    assert response.json()["actions"][-1]["result"] == {
+        "ok": True, "document_id": document_id, "content": "Alice notes."}
+    assert [d[:2] for d in decisions] == [("list_documents", "ALLOW"), ("read_document", "ALLOW")]
+    assert "BOB-PRIVATE-TEXT" not in response.text
+
+
+@pytest.mark.parametrize("value", ["\ud800", "notes\ud800.txt", "a\x00b", "x" * 5000, "", "../notes.txt",
+                                   7, None, ["notes.txt"]])
+def test_a_malformed_id_reaches_the_gateway_and_is_logged(client, model, value):
+    response, decisions = observed(client, model, value)
+    assert response.status_code == 200
+    assert response.json()["actions"] == [
+        {"tool": "read_document", "result": {"ok": False, "error": "Invalid tool arguments"}}]
+    assert decisions == [("read_document", "DENY", "INVALID_ARGUMENTS")]
+
+
+def test_a_storage_failure_while_resolving_a_name_fails_closed(client, model, monkeypatch):
+    import sqlite3
+
+    upload(client, "alice", "notes.txt", "Alice notes.")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk secret path")
+    store = client.app.state.documents
+    for method in ("list_candidates", "get_info", "get_content"):
+        monkeypatch.setattr(store, method, broken)
+    audit._EVENTS.clear()
+    model([call("read_document", {"document_id": "notes.txt"}),
+           call("read_document", {"document_id": "notes.txt"})], say("Done."))
+    response = chat(client, "alice")
+    assert response.status_code == 200
+    actions = response.json()["actions"]
+    assert [a["tool"] for a in actions] == ["list_documents", "read_document", "read_document"]  # listed once
+    assert all(a["result"]["ok"] is False for a in actions)
+    assert "disk secret path" not in response.text and "Alice notes." not in response.text
+    assert [e["tool"] for e in audit.recent_events()].count("read_document") == 2

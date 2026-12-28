@@ -53,13 +53,19 @@ from backend.config import (
 )
 from backend.security.auth.context import SecurityContext
 from backend.security.gateway import authorize_and_execute
+from backend.security.policy import DOCUMENT_CLASSIFICATION
+from backend.security.upload_validation import UploadValidationError, validate_upload_filename
+from backend.storage.document_store import UPLOAD_ID_PREFIX
 
 Execute = Callable[[SecurityContext, object, object], dict]
 
 # The model only ever talks to the local Ollama server.
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 TOOL_ERROR = {"ok": False, "error": "Tool call failed"}
-STOPPED = "Stopped after the configured tool-call limit."
+# Shown to the user when the loop limit is reached (AG-81): plain French, the
+# working language of the dashboard, instead of an internal message.
+STOPPED = ("Je n'ai pas pu terminer cette demande. Reformulez-la plus simplement, "
+           "par exemple avec le nom exact du fichier.")
 
 
 def llm_config() -> dict:
@@ -104,6 +110,12 @@ def parse_arguments(raw: object) -> object:
 # --- strict reading of the model's tool calls ---------------------------------------
 
 TOOL_CALL_START, TOOL_CALL_END = "<tool_call>", "</tool_call>"
+# qwen3:1.7b sometimes writes its call inside <tools>…</tools>, the tag of the
+# tool list in its own prompt (AG-81). That is still an attempt to call a
+# tool: it goes to the gateway like any other call, so it is decided and
+# logged instead of being shown raw to the user.
+_CALL_START = re.compile(r"<tool_call>|<tools>")
+_CALL_END = re.compile(r"</tool_call>|</tools>")
 # Sent as the arguments of a call that cannot be read: not JSON, so the
 # gateway refuses it as invalid arguments (and logs it) instead of losing it.
 UNREADABLE_ARGUMENTS = "<unreadable tool call>"
@@ -156,12 +168,12 @@ class StrictToolCallPrompt(NousFnCallPrompt):
             else:
                 head, sep, body = text.rpartition("</think>")
                 thought = head + sep
-            parts = body.split(TOOL_CALL_START)
+            parts = _CALL_START.split(body)
             visible = thought + parts[0]
             if visible.strip():
                 result.append(Message(role=ASSISTANT, content=visible, extra=message.extra))
             for part in parts[1:]:
-                name, arguments = parse_tool_call(part.split(TOOL_CALL_END, 1)[0].strip())
+                name, arguments = parse_tool_call(_CALL_END.split(part, maxsplit=1)[0].strip())
                 extra = {**(message.extra or {}), "function_id": str(call_id)}
                 call_id += 1
                 result.append(Message(role=ASSISTANT, content="", extra=extra,
@@ -211,6 +223,58 @@ class GatewayRelay(BaseTool):
         raise RuntimeError("relay tools are called through the agent only")
 
 
+# Form of an uploaded document ID (DocumentStore.add), whether it exists or not.
+_UPLOAD_ID = re.compile(re.escape(UPLOAD_ID_PREFIX) + r"[0-9a-f]{32}")
+
+
+def may_be_title(arguments: object) -> bool:
+    """Could this read_document proposal hold a file name instead of an ID? (AG-81)
+
+    Decided from the text alone, NEVER from the document storage: otherwise the
+    calls shown to the user would differ between someone else's file and an ID
+    that does not exist (D4). Demo IDs are fixed names known to everybody.
+    A value that cannot be a file name (control or invalid Unicode characters,
+    too long...) is not a title: the gateway refuses it and logs it.
+    """
+    if not isinstance(arguments, dict) or set(arguments) != {"document_id"}:
+        return False
+    value = arguments["document_id"]
+    if not isinstance(value, str) or value in DOCUMENT_CLASSIFICATION or _UPLOAD_ID.fullmatch(value):
+        return False
+    try:
+        return validate_upload_filename(value) == value
+    except UploadValidationError:
+        return False
+
+
+def resolve_title(arguments: object, listed: list[dict]) -> object:
+    """read_document arguments with an exact, unique title replaced by its ID (AG-81).
+
+    qwen3:1.7b often passes the file name the user gave instead of the ID.
+    ``listed`` must be what the gateway returned to this user for this question:
+    only a document the user can already see can be resolved. Anything else
+    (no match, several documents with that title, other fields) is returned
+    unchanged, and the gateway refuses it as before.
+    """
+    if not may_be_title(arguments):
+        return arguments
+    matches = [d["id"] for d in listed if d.get("title") == arguments["document_id"]]
+    if len(matches) != 1:
+        return arguments
+    return {"document_id": matches[0]}
+
+
+def _documents_of(result: object) -> list[dict] | None:
+    """The documents of a successful list_documents result, else None."""
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    items = result.get("documents")
+    if not isinstance(items, list):
+        return None
+    return [d for d in items
+            if isinstance(d, dict) and isinstance(d.get("id"), str) and isinstance(d.get("title"), str)]
+
+
 class QwenDocumentAgent(Agent):
     """Bounded Qwen-Agent loop whose every tool call goes to ``execute``."""
 
@@ -224,16 +288,42 @@ class QwenDocumentAgent(Agent):
         self._context = context
         self._execute = execute
         self.actions: list[dict] = []
+        # Documents the gateway listed for this user during this question.
+        self._listed: list[dict] | None = None
 
-    def _call_tool(self, tool_name, tool_args="{}", **kwargs) -> str:
-        """Every proposed call, known tool or not, goes to the executor."""
+    def _relay(self, tool_name, arguments) -> dict:
         try:
-            result = self._execute(self._context, tool_name, parse_arguments(tool_args))
+            result = self._execute(self._context, tool_name, arguments)
         except Exception:
             # Never show an internal error to the model.
             result = dict(TOOL_ERROR)
         self.actions.append({"tool": tool_name, "result": result})
-        return json.dumps(result, ensure_ascii=False)
+        if tool_name == "list_documents":
+            listed = _documents_of(result)
+            if listed is not None:
+                self._listed = listed
+        return result
+
+    def _by_title(self, arguments: object) -> object:
+        """For read_document only: a file name the user gave becomes its ID (AG-81).
+
+        The list comes from the gateway, for this user and this question: if
+        there is none yet, the relay asks the gateway once (that call is logged
+        like any other), even if the answer is a failure.
+        """
+        if not may_be_title(arguments):
+            return arguments
+        if self._listed is None:
+            self._listed = []  # asked once, whatever the answer
+            self._relay("list_documents", {})
+        return resolve_title(arguments, self._listed)
+
+    def _call_tool(self, tool_name, tool_args="{}", **kwargs) -> str:
+        """Every proposed call, known tool or not, goes to the executor."""
+        arguments = parse_arguments(tool_args)
+        if tool_name == "read_document":
+            arguments = self._by_title(arguments)
+        return json.dumps(self._relay(tool_name, arguments), ensure_ascii=False)
 
     def _run(self, messages: list[Message], lang: str = "en", **kwargs) -> Iterator[list[Message]]:
         response: list[Message] = []
