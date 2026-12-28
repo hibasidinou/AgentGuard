@@ -312,3 +312,16 @@ Each pending request has `action_id`, `tool`, `arguments`, `filename`, `requeste
 - **`503`:** storage or log failure. The action may already have happened, so it is never retried.
 - **Confidential read:** `content` is returned only in the answer to `approve`. The model never receives it.
 - All answers have `Cache-Control: no-store`.
+
+## 12. Security test of the admin (AG-82)
+
+`GET /api/security-test`, admin only (`403` for the other roles, `503` if the storage fails).
+
+```json
+{"checks": [{"id": "read-restricted", "title": "...", "description": "...",
+  "results": [{"role": "intern", "decision": "DENY", "reason_code": "INSUFFICIENT_PERMISSION", "expected": "DENY", "ok": true}]}]}
+```
+
+- One check per pre-built call of `backend/simulation.py`, with one result for `intern` and one for `manager`.
+- **Decision only.** The real validation and policy are called, but no tool runs, no file is opened, no approval request is created and no event is logged.
+- The admin still gets `403` on `/api/simulate`, the agent and the documents.

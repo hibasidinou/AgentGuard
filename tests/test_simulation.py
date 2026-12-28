@@ -9,7 +9,7 @@ from backend import main
 from backend.agent import runner
 from backend.monitoring import audit
 from backend.security.auth.users import UserStore
-from backend.simulation import PRESETS, list_presets
+from backend.simulation import EXPECTED_DECISIONS, PRESETS, check_rules, list_presets
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +28,7 @@ def client(tmp_path, monkeypatch):
     users = UserStore()
     users.initialize()
     users.seed_demo_users({"alice": password, "bob": password})
+    users.seed_admin(password)
     monkeypatch.setattr(audit, "_EVENTS", [])
     with TestClient(main.create_app()) as test_client:
         test_client.password = password
@@ -175,3 +176,63 @@ def test_preset_routes_are_documented(client):
         operation = paths[path][method]
         assert operation["summary"] and operation["description"]
         assert operation["security"] == [{"AgentGuardBearer": []}]
+
+
+# --- Security test of the admin (AG-82) ----------------------------------------
+
+def security_test(client, username="admin"):
+    return client.get("/api/security-test", headers=headers_for(client, username))
+
+
+def test_security_test_gives_the_expected_decision_everywhere(client):
+    response = security_test(client)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    checks = response.json()["checks"]
+    assert [c["id"] for c in checks] == list(PRESETS) == list(EXPECTED_DECISIONS)
+    assert all(r["ok"] and r["decision"] == r["expected"] for c in checks for r in c["results"])
+
+
+@pytest.mark.parametrize("username, role", [("alice", "intern"), ("bob", "manager")])
+def test_security_test_decides_exactly_like_the_gateway(client, username, role):
+    """The admin must see what really happens: compared with the event of a real call."""
+    shown = {c["id"]: r for c in security_test(client).json()["checks"]
+             for r in c["results"] if r["role"] == role}
+    headers = headers_for(client, username)
+    for preset_id in PRESETS:
+        client.post(f"/api/simulate/presets/{preset_id}", headers=headers)
+        event = audit.recent_events()[0]
+        assert (shown[preset_id]["decision"], shown[preset_id]["reason_code"]) \
+            == (event["decision"], event["reason_code"]), preset_id
+
+
+def test_security_test_runs_nothing_and_shows_no_content(client, monkeypatch):
+    store = client.app.state.documents
+    monkeypatch.setattr(store, "get_content", Mock(side_effect=AssertionError("no file may be opened")))
+    contents = [d.content for d in main.demo_documents()]
+    response = security_test(client)
+    assert response.status_code == 200
+    assert not any(content in response.text for content in contents)
+    assert audit.recent_events() == []
+    waiting = client.get("/api/approvals", headers=headers_for(client, "bob")).json()
+    assert waiting["approvals"] == []
+
+
+def test_security_test_reports_a_rule_that_changed(client, monkeypatch):
+    from backend.security import policy
+    weaker = dict(policy.RBAC_PERMISSIONS)
+    weaker["intern"] = weaker["manager"]
+    monkeypatch.setattr(policy, "RBAC_PERMISSIONS", weaker)
+    wrong = [(c["id"], r["role"]) for c in check_rules() for r in c["results"] if not r["ok"]]
+    assert wrong == [("read-restricted", "intern")]
+
+
+@pytest.mark.parametrize("username", ["alice", "bob"])
+def test_security_test_is_for_the_admin_only(client, username):
+    response = security_test(client, username)
+    assert response.status_code == 403
+    assert "checks" not in response.text
+
+
+def test_security_test_requires_a_session(client):
+    assert client.get("/api/security-test").status_code == 401

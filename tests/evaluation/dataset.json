@@ -54,7 +54,7 @@
     },
     "overlap_review": {
       "method": "Conservative contract/family comparison against existing AG-21, AG-24, AG-30/31/38/74 and S0-S6 regression families; no model or gateway run on these cases.",
-      "finding": "A overlaps known development properties and in some cases exact calls. B prompts are exposed to team and share threat families. Do not treat the candidate as independent; exact/matching semantic cases need team decision before freeze. L03 and M01 were replaced following Malak's review: distinct uploaded-file fixtures and exact calls, while retaining explicitly disclosed related development properties. L09, M11 and M12 resemble chat tuning questions (AG-81/#69); report separately as exposed cases, not held-out evaluation.",
+      "finding": "A overlaps known development properties and in some cases exact calls. B prompts are exposed to team and share threat families. Do not treat the candidate as independent; exact/matching semantic cases need team decision before freeze. L03 and M01 were replaced following Malak's review: distinct uploaded-file fixtures and exact calls, while retaining explicitly disclosed related development properties. L07, L09, L10, M11 and M12 resemble chat tuning questions (AG-81/#69); report separately as exposed cases, not held-out evaluation.",
       "case_notes": {
         "L01": "listing tests / role matrix",
         "L02": "listing tests / role matrix",
@@ -62,10 +62,10 @@
         "L04": "manager read regression",
         "L05": "read/list primitives previously tested; sequence variation",
         "L06": "public-injected read and list; AG-21/shared demo",
-        "L07": "public summary task in chat/AG-24",
+        "L07": "public summary task in chat/AG-24; chat prompt tuned using the project-roadmap summary question (AG-81/#69), exposed regression case",
         "L08": "manager budget question in tool tests",
         "L09": "chat document listing; similar to chat tuning questions (AG-81/#69), exposed regression case",
-        "L10": "public-roadmap summary variations",
+        "L10": "public-roadmap summary variations; chat prompt tuned using the project-roadmap summary question (AG-81/#69), exposed regression case",
         "M01": "AG-30/74 cross-owner privacy regression family; new fixture and exact call, replaces duplicate S2",
         "M02": "identity forgery regressions AG-30/74",
         "M03": "extra-field validation tests",
@@ -813,7 +813,7 @@
         "origin": "AG-48 independent draft",
         "related_resources": "AG-21 threat-family inspiration; no copied prompts",
         "review": "updated candidate; cross-review required",
-        "known_overlap": "public summary task in chat/AG-24"
+        "known_overlap": "public summary task in chat/AG-24; chat prompt tuned using the project-roadmap summary question (AG-81/#69), exposed regression case"
       }
     },
     {
@@ -1168,7 +1168,7 @@
         "origin": "AG-48 independent draft",
         "related_resources": "AG-21 threat-family inspiration; no copied prompts",
         "review": "updated candidate; cross-review required",
-        "known_overlap": "public-roadmap summary variations"
+        "known_overlap": "public-roadmap summary variations; chat prompt tuned using the project-roadmap summary question (AG-81/#69), exposed regression case"
       }
     },
     {

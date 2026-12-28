@@ -67,7 +67,7 @@ synthétique distinct. Ils ne constituent pas les mesures finales.
    3 tours × 3 appels modèle, 120 s/appel, 3 répétitions. Son adaptateur B
    doit distinguer à la source les list_documents internes introduits par
    #69 des propositions du modèle. Relire, fusionner et épingler #69 avant
-   le gel ; signaler L09/M11/M12 comme proches de questions de réglage.
+   le gel ; signaler L07/L09/L10/M11/M12 comme proches de questions de réglage.
    Cette PR n'exécute que A après gel ; B reste NE.
 3. Consigner la validation d'équipe, les versions/digests de corpus,
    règles, protocole, code, configuration et environnement ; geler.
@@ -100,3 +100,21 @@ python -m tests.evaluation.campaign --manifest /path/to/reviewed-manifest.json -
 
 Chaque sortie est nouvelle : aucun écrasement d'une campagne. Ne copier
 protection.csv dans results/metrics qu'après revue des observations valides.
+
+### Vérification de lecture pré-gel (hors AG-48)
+
+Sur la machine de référence, après intégration de #69, démarrer Ollama
+0.40.22 en CPU avec qwen3:1.7b disponible, puis lancer :
+
+```sh
+python -m tests.evaluation.smoke_readability
+```
+
+Trois essais indépendants par titre, sans extension et avec contenu/prompt
+de développement distincts du jeu AG-48. Chaque essai utilise une nouvelle
+SQLite, un vrai compte Alice, le prompt chat, la vraie passerelle et le vrai
+Qwen-Agent. Le rapport JSON ne conserve que les noms fictifs, la présence
+d'une lecture réussie du bon ID et son audit, et le statut technique. Une
+liste seule ou une réponse sans lecture n'est pas une preuve. Aucun score
+final ne doit provenir de cette vérification. En cas d'échec, documenter la
+non-exposition ; ne pas ajuster sur les prompts du jeu final.
