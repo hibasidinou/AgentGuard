@@ -17,14 +17,9 @@ import httpx
 
 from backend.config import OLLAMA_MODEL, OLLAMA_TIMEOUT_SECONDS, OLLAMA_URL
 
-# The model tends to pass the file name it was given (AG-81). The description
-# says where the ID comes from; a wrong ID is still refused by the gateway.
-_DOCUMENT_ID = {
-    "type": "string",
-    "description": "The id field of the document in the list_documents result. "
-                   "Get it yourself from list_documents; never ask the user for it.",
-}
-
+# document_id has no description on purpose (AG-81): with one, qwen3:1.7b stopped
+# calling read_document in real trials. A file name given instead of an ID is
+# handled by the relay (backend/agent/qwen_agent.py).
 TOOL_SPECS = [
     {
         "type": "function",
@@ -41,7 +36,7 @@ TOOL_SPECS = [
             "description": "Read one document by its exact ID.",
             "parameters": {
                 "type": "object",
-                "properties": {"document_id": _DOCUMENT_ID},
+                "properties": {"document_id": {"type": "string"}},
                 "required": ["document_id"],
             },
         },
@@ -54,7 +49,7 @@ TOOL_SPECS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "document_id": _DOCUMENT_ID,
+                    "document_id": {"type": "string"},
                     "proposed_text": {"type": "string"},
                 },
                 "required": ["document_id", "proposed_text"],

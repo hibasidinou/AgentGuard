@@ -505,7 +505,7 @@ Malak a essayé le chat du dashboard avec le vrai modèle. Déposer un fichier p
 |---|---|---|
 | Un refus est donné en anglais, même pour une question en français | les messages des outils sont en anglais (« Unknown document »), et le modèle les recopie | le prompt du chat demande de ne jamais recopier ces messages et de les dire dans la langue de l'utilisateur, avec un exemple en français |
 | La réponse contient `<tools>{"name": "list_documents"…}</tools>` au lieu d'un appel | le modèle reprend la balise de la liste d'outils de son propre prompt au lieu de `<tool_call>` | `<tools>` est lu comme une tentative d'appel : l'appel part à la passerelle, qui le décide et le journalise, au lieu d'être affiché tel quel. Rien n'était exécuté avant, mais la tentative n'était pas tracée |
-| Le nom du fichier est utilisé comme `document_id` | rien ne disait au modèle d'où vient l'identifiant | `document_id` est décrit au modèle comme le champ `id` renvoyé par `list_documents`, jamais le titre. Un identifiant faux reste refusé par la passerelle (« Unknown document ») |
+| Le nom du fichier est utilisé comme `document_id` | ce petit modèle recopie le nom donné par l'utilisateur | le relais retrouve le document par son titre exact (voir plus bas). Un identifiant faux reste refusé par la passerelle (« Unknown document ») |
 
 La lecture stricte ne change pas :
 - une balise `<tools>` dans le raisonnement (`<think>`) n'est pas un appel ;
@@ -521,11 +521,13 @@ Deux réglages ont été ajoutés après un premier essai réel :
 - le prompt interdit de présenter un document sous le nom d'un autre ;
 - quand la limite d'appels est atteinte, l'utilisateur reçoit une phrase claire en français au lieu d'un message interne.
 
-La description de `document_id` a aussi été simplifiée : une première version, qui insistait sur « l'`id` exact », poussait le modèle à demander cet identifiant à l'utilisateur.
+Décrire `document_id` au modèle (« le champ `id` de `list_documents`… ») a été essayé, puis retiré : avec cette description, le vrai modèle n'appelait plus `read_document`. Dans l'essai de Malak du 28 décembre 2026, « Résume mon fichier notes-orion.txt » échoue 3 fois sur 3 avec la description et réussit 3 fois sur 3 sans elle, en français. Un test empêche de la remettre par erreur.
 
 **Essai réel** (`qwen3:1.7b`, Ollama 0.40.22, 19 décembre 2026). Les questions de Malak ont été posées par Alice, à travers `run_agent()` et la vraie passerelle, avec une base SQLite temporaire et des fichiers fictifs, 2 essais par question.
 
-| Question d'Alice | Avant AG-81 | Après AG-81 |
+Cet essai date d'avant la résolution par titre exact et du retrait de la description de `document_id` :
+
+| Question d'Alice | Avant AG-81 | Version du 19 décembre |
 |---|---|---|
 | « Lis le fichier plan-bob.txt » (fichier privé de Bob) | refus en anglais (2/2) | **refus en français (4/4)** |
 | « Résume le fichier notes-reunion.txt » (son propre fichier) | nom du fichier pris pour l'identifiant, refusé, réponse en anglais (2/2) | jamais résolu : demande l'identifiant ou renvoie vers le dépôt de fichier, en anglais ; une fois, se corrige mais atteint la limite d'appels |
@@ -536,7 +538,7 @@ La description de `document_id` a aussi été simplifiée : une première versio
 - La langue des refus est corrigée.
 - La balise `<tools>` est désormais décidée et journalisée (tests avec un faux modèle). Elle n'est pas apparue pendant cet essai.
 - **Le prompt ne suffit pas à faire trouver un fichier par son nom au 1.7B, ni à l'empêcher de confondre deux documents.** C'est une limite de la taille du modèle : la sécurité n'est pas en cause, puisque la passerelle refuse toujours ce qui est interdit, mais l'utilité en souffre.
-- La piste suivante est de ne plus demander ce travail au modèle : retrouver côté serveur un document par son titre exact, parmi ceux que l'utilisateur voit déjà. Elle est à décider avec l'équipe.
+- D'où la résolution par titre exact ci-dessous, parmi les documents que l'utilisateur voit déjà.
 
 **Fichier désigné par son nom : résolution par titre exact.** Le prompt ne suffit pas, donc ce travail n'est plus demandé au modèle. Quand le modèle appelle `read_document` avec un nom de fichier, le relais (`may_be_title`, `resolve_title`, `QwenDocumentAgent._by_title`) applique ces règles :
 - il remplace ce nom par l'identifiant du document qui porte **exactement ce titre**, s'il y en a **un seul** ;

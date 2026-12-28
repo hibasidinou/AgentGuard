@@ -392,14 +392,11 @@ def test_a_file_name_used_as_id_is_refused_like_an_unknown_id(demo_contexts, fak
     assert audit.recent_events()[0]["decision"] == "DENY"
 
 
-def test_the_model_is_told_where_a_document_id_comes_from():
-    from backend.agent.ollama import TOOL_SPECS
-
-    for spec in TOOL_SPECS:
-        properties = spec["function"]["parameters"]["properties"]
-        if "document_id" in properties:
-            description = properties["document_id"]["description"]
-            assert "list_documents" in description and "never ask the user" in description
+def test_document_id_has_no_description():
+    """With a description, the real qwen3:1.7b never called read_document (trials of Malak)."""
+    specs = {spec["function"]["name"]: spec["function"]["parameters"]["properties"] for spec in ollama.TOOL_SPECS}
+    for tool in ("read_document", "request_update"):
+        assert specs[tool]["document_id"] == {"type": "string"}
 
 
 def test_the_chat_prompt_asks_to_translate_refusals():
