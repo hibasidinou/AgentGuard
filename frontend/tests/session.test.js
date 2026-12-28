@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chatErrorMessage } from '../src/api.js';
-import { createSessionController } from '../src/session.js';
+import { MAX_CONVERSATIONS, conversationTitle, createSessionController } from '../src/session.js';
 
 const aliceToken = 'header.alice.signature';
 const bobToken = 'header.bob.signature';
@@ -272,7 +272,7 @@ test('chat keeps the user question and the answer in the conversation', async t 
   ]);
   await f.controller.chat('And the next step?');
   assert.equal(f.snapshot().conversation.length, 4);
-  f.controller.clearConversation(); assert.deepEqual(f.snapshot().conversation, []);
+  f.controller.newConversation(); assert.deepEqual(f.snapshot().conversation, []);
 });
 
 test('empty prompt is not sent', async t => {
@@ -326,4 +326,79 @@ test('too large or wrongly classified file is stopped before sending', async t =
   await f.controller.upload('a.txt', 'restricted', 'x');
   assert.equal(f.snapshot().uploadNotice, 'Choose a classification.');
   assert.equal(f.calls.length, count);
+});
+
+// --- AG-82: several conversations, and the security test of the admin -----------
+
+const answers = () => ({ '/api/chat': options => json({ answer: `Answer to ${JSON.parse(options.body).prompt}`, actions: [] }) });
+
+test('a new chat keeps the previous conversation in the list', async t => {
+  const f = setup(t, answers()); await f.login();
+  await f.controller.chat('first'); const first = f.snapshot().conversationId;
+  f.controller.newConversation(); assert.equal(f.snapshot().conversationId, null);
+  await f.controller.chat('second');
+  assert.deepEqual(f.snapshot().conversations.map(c => c.title), ['second', 'first']);
+  f.controller.openConversation(first);
+  assert.deepEqual(f.snapshot().conversation.map(m => m.text ?? m.result.answer), ['first', 'Answer to first']);
+  await f.controller.chat('more');
+  assert.equal(f.snapshot().conversations.length, 2); assert.equal(f.snapshot().conversation.length, 4);
+});
+
+test('an answer goes to its own conversation, even if another one is open', async t => {
+  const wait = deferred(); const f = setup(t, { '/api/chat': () => wait.promise }); await f.login();
+  const asked = f.controller.chat('slow question'); const id = f.snapshot().conversationId;
+  assert.equal(f.snapshot().answeringId, id);
+  f.controller.newConversation(); wait.resolve(json({ answer: 'late', actions: [] })); await asked;
+  assert.deepEqual(f.snapshot().conversation, []); assert.equal(f.snapshot().answeringId, null);
+  f.controller.openConversation(id); assert.equal(f.snapshot().conversation[1].result.answer, 'late');
+});
+
+test('a deleted conversation does not come back with a late answer', async t => {
+  const wait = deferred(); const f = setup(t, { '/api/chat': () => wait.promise }); await f.login();
+  const asked = f.controller.chat('slow question');
+  f.controller.deleteConversation(f.snapshot().conversationId); wait.resolve(json({ answer: 'late', actions: [] })); await asked;
+  assert.deepEqual([f.snapshot().conversations, f.snapshot().conversation, f.snapshot().conversationId], [[], [], null]);
+});
+
+test('deleting another conversation keeps the open one; an unknown one changes nothing', async t => {
+  const f = setup(t, answers()); await f.login();
+  await f.controller.chat('first'); const first = f.snapshot().conversationId;
+  f.controller.newConversation(); await f.controller.chat('second'); const second = f.snapshot().conversationId;
+  f.controller.deleteConversation(first); f.controller.openConversation(first);
+  assert.equal(f.snapshot().conversationId, second); assert.equal(f.snapshot().conversation[0].text, 'second');
+});
+
+test('the list of conversations is limited and erased on logout', async t => {
+  const f = setup(t, answers()); await f.login();
+  for (let i = 0; i <= MAX_CONVERSATIONS; i++) { f.controller.newConversation(); await f.controller.chat(`question ${i}`); }
+  assert.equal(f.snapshot().conversations.length, MAX_CONVERSATIONS);
+  assert.equal(f.snapshot().conversations[0].title, `question ${MAX_CONVERSATIONS}`);
+  await f.controller.logout(); assert.deepEqual(f.snapshot().conversations, []);
+});
+
+test('the title of a conversation is the start of its first question', () => {
+  assert.equal(conversationTitle('  Read\n my file '), 'Read my file');
+  assert.equal(conversationTitle('a'.repeat(60)), `${'a'.repeat(40)}…`);
+});
+
+test('security test: one GET with the token, checks shown, erased on logout', async t => {
+  const checks = [{ id: 'x', title: 'X', description: '', results: [] }];
+  const f = setup(t, { '/api/security-test': () => json({ checks }) }); await f.login();
+  await f.controller.runSecurityTest();
+  const call = f.calls.find(c => c.path === '/api/security-test');
+  assert.equal(call.options.method, 'GET'); assert.equal(call.options.headers.Authorization, `Bearer ${aliceToken}`);
+  assert.deepEqual(f.snapshot().securityChecks, checks); assert.equal(f.snapshot().securityBusy, false);
+  await f.controller.logout(); assert.equal(f.snapshot().securityChecks, null);
+});
+
+test('security test: a refusal or a network error gives a message, never old results', async t => {
+  let answer = () => json({ checks: [] });
+  const f = setup(t, { '/api/security-test': () => answer() }); await f.login();
+  await f.controller.runSecurityTest(); assert.deepEqual(f.snapshot().securityChecks, []);
+  for (const next of [() => json({ detail: 'secret detail' }, 403), () => Promise.reject(new Error('secret detail'))]) {
+    answer = next; await f.controller.runSecurityTest();
+    assert.equal(f.snapshot().securityChecks, null); assert.ok(f.snapshot().securityError);
+    assert.ok(!JSON.stringify(f.snapshot()).includes('secret detail'));
+  }
+  answer = () => json({}, 401); await f.controller.runSecurityTest(); assert.equal(f.snapshot().status, 'anonymous');
 });

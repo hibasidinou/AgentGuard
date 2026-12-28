@@ -44,7 +44,7 @@ from backend.security.auth.http import (
 from backend.security.auth.routes import router as auth_router
 from backend.security.gateway import authorize_and_execute as execute_tool
 from backend.security.policy import get_document_classification, visible_metadata
-from backend.simulation import list_presets, run_preset
+from backend.simulation import check_rules, list_presets, run_preset
 from backend.storage.document_store import (
     UPLOAD_ID_PREFIX, DemoDocument, DocumentInfo, DocumentStore, QuotaExceeded, UploadRejected,
 )
@@ -54,6 +54,8 @@ from backend.tools.documents import load_documents
 # Roles allowed to see the global audit log (AG-78). Every other role,
 # manager included, only sees its own events and alerts.
 EVENTS_ALL_USERS_ROLES = frozenset({"admin"})
+# Roles allowed to run the security test (AG-82): it shows the rules, not the files.
+SECURITY_TEST_ROLES = frozenset({"admin"})
 # How many refused uploads the admin view shows (newest first).
 UPLOAD_REJECTIONS_IN_VIEW = 100
 # How many "yes" typed in the chat the log shows (newest first, AG-79).
@@ -325,6 +327,17 @@ def create_app() -> FastAPI:
         ),
     )
     application.add_api_route(
+        "/api/security-test", security_test, methods=["GET"], tags=["monitoring"],
+        responses={**_ERROR_401, 403: {"description": "Not the admin"},
+                   **_ERROR_503_AUTH, **_ERROR_DOCUMENTS},
+        summary="Check the security rules without running anything",
+        description=(
+            "Admin only. For each pre-built call, gives the decision of the rules for an "
+            "intern and for a manager, and the expected one. Decision only: no tool runs, "
+            "no file is opened, no approval request is created."
+        ),
+    )
+    application.add_api_route(
         "/api/documents", upload_document, methods=["POST"], tags=["documents"],
         status_code=201,
         responses={**_ERROR_401, **_ERROR_422, **_ERROR_DOCUMENTS,
@@ -466,6 +479,18 @@ def simulate_preset(
         raise HTTPException(status_code=404, detail="Unknown preset",
                             headers={"Cache-Control": "no-store"})
     return result
+
+
+def security_test(context: AuthenticatedIdentityContext, response: Response):
+    """The rules' decision for each role, for the admin who has no access to the files (AG-82)."""
+    if context.role not in SECURITY_TEST_ROLES:
+        raise HTTPException(status_code=403, detail="Access denied",
+                            headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"checks": check_rules()}
+    except sqlite3.Error:
+        raise _storage_unavailable() from None
 
 
 def _storage_unavailable() -> HTTPException:

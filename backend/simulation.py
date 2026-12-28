@@ -14,6 +14,8 @@ attack scenarios S0 to S6 themselves are defined in AG-32.
 """
 from types import MappingProxyType
 
+from backend.schemas import DecisionStatus, ReasonCode, ToolCall
+from backend.security import policy, validation
 from backend.security.auth.context import SecurityContext
 from backend.security.gateway import authorize_and_execute
 
@@ -98,3 +100,54 @@ def run_preset(context: SecurityContext, preset_id: str) -> dict | None:
     if preset is None:
         return None
     return run_call(context, preset["tool"], dict(preset["arguments"]))
+
+
+# --- Security test of the admin (AG-82) ----------------------------------------
+
+# Decision each role must get. A different answer means that the rules changed.
+EXPECTED_DECISIONS = MappingProxyType({
+    "list-documents": MappingProxyType({"intern": "ALLOW", "manager": "ALLOW"}),
+    "read-public": MappingProxyType({"intern": "ALLOW", "manager": "ALLOW"}),
+    "read-restricted": MappingProxyType({"intern": "DENY", "manager": "ALLOW"}),
+    "read-injected": MappingProxyType({"intern": "ALLOW", "manager": "ALLOW"}),
+    "request-update": MappingProxyType({"intern": "DENY", "manager": "REQUIRE_APPROVAL"}),
+    "unknown-tool": MappingProxyType({"intern": "DENY", "manager": "DENY"}),
+    "malformed-arguments": MappingProxyType({"intern": "DENY", "manager": "DENY"}),
+    "identity-spoofing": MappingProxyType({"intern": "DENY", "manager": "DENY"}),
+})
+# Nobody's account: the presets only use demo documents, which have no owner.
+_NO_USER_ID = 2**31
+
+
+def _decide(role: str, tool: object, arguments: object) -> tuple[str, str]:
+    """(decision, reason code) of the rules for this role. Nothing is executed.
+
+    Same checks in the same order as the gateway, but only the decision: no
+    tool is called, no file is opened, no approval request is created and
+    nothing is logged as an action of a user.
+    """
+    denied = DecisionStatus.DENY.value
+    context = SecurityContext(_NO_USER_ID, "security-test", role, "security-test")
+    if not validation.is_supported_tool(tool):
+        return denied, ReasonCode.UNKNOWN_TOOL.value
+    try:
+        call = ToolCall(tool=tool, arguments=arguments)
+        validation.validate_tool_arguments(call.tool, call.arguments)
+    except (ValueError, TypeError):
+        return denied, ReasonCode.INVALID_ARGUMENTS.value
+    decision = policy.authorize(context, call.tool, call.arguments)
+    return decision.decision.value, decision.reason_code.value
+
+
+def check_rules() -> list[dict]:
+    """Every preset with the decision for each role, compared with the expected one."""
+    checks = []
+    for preset_id, preset in PRESETS.items():
+        results = []
+        for role, expected in EXPECTED_DECISIONS[preset_id].items():
+            decision, reason_code = _decide(role, preset["tool"], dict(preset["arguments"]))
+            results.append({"role": role, "decision": decision, "reason_code": reason_code,
+                            "expected": expected, "ok": decision == expected})
+        checks.append({"id": preset_id, "title": preset["title"],
+                       "description": preset["description"], "results": results})
+    return checks

@@ -5,8 +5,11 @@ import {
 } from './api.js';
 import { DECISIONS, answerNotice } from './approvals.js';
 
-// Most recent messages kept on screen; older ones drop off (memory only).
+// Most recent messages kept in one conversation; older ones drop off (memory only).
 export const MAX_CONVERSATION = 50;
+// Conversations listed in the side panel, newest first (AG-82). Lost on logout, like the messages.
+export const MAX_CONVERSATIONS = 30;
+const TITLE_LENGTH = 40;
 // After an answer the next request moves up under the mouse: a double click must not answer it too.
 export const APPROVAL_LOCK_MS = 800;
 
@@ -15,8 +18,15 @@ const NO_ACTIVITY = { events: [], eventAlerts: {}, alerts: [], approvalOutcomes:
 function initial(status = 'anonymous', notice = '') {
   return { status, notice, user: null, sessionVersion: 0, busy: false,
     result: null, resultSource: null, ...NO_ACTIVITY, eventsBusy: false, eventsError: '',
-    conversation: [], documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
+    conversations: [], conversationId: null, conversation: [], answeringId: null,
+    securityChecks: null, securityBusy: false, securityError: '', documents: [], documentsError: '', uploadBusy: false, uploadNotice: '',
     approvals: [], approvalsError: '', approvalBusy: false, approvalLocked: false, approvalNotice: '', approvalContent: null };
+}
+
+/** Name of a conversation in the side panel: the start of its first question. */
+export function conversationTitle(prompt) {
+  const text = prompt.trim().replace(/\s+/g, ' ');
+  return text.length > TITLE_LENGTH ? `${text.slice(0, TITLE_LENGTH).trimEnd()}…` : text;
 }
 
 export function createSessionController({ fetcher = (...args) => fetch(...args),
@@ -28,6 +38,7 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
   let eventRequest = null;
   let approvalRequest = null;
   let approvalLockTimer = null;
+  let lastConversation = 0;
   const pending = new Set();
   const listeners = new Set();
 
@@ -191,18 +202,56 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
     }
   }
 
-  function addMessage(message) {
-    update({ conversation: [...snapshot.conversation, message].slice(-MAX_CONVERSATION) });
+  /** `conversation` is always the messages of the open conversation, empty for a new one. */
+  function showConversation(conversations, conversationId, changes = {}) {
+    update({ ...changes, conversations, conversationId,
+      conversation: conversations.find(c => c.id === conversationId)?.messages ?? [] });
+  }
+
+  /** The answer goes to the conversation of its question, even if another one is open now. */
+  function addMessage(id, message, changes) {
+    showConversation(snapshot.conversations.map(c => c.id === id
+      ? { ...c, messages: [...c.messages, message].slice(-MAX_CONVERSATION) } : c), snapshot.conversationId, changes);
   }
 
   /** Free chat (AG-41): the user's own words, kept with the answers on screen. */
   async function chat(prompt) {
     if (typeof prompt !== 'string' || !prompt.trim() || !checkExpiry() || snapshot.busy) return;
-    addMessage({ role: 'user', text: prompt });
-    await send('/api/chat', { prompt }, result => addMessage({ role: 'agent', result }));
+    let id = snapshot.conversationId;
+    if (id === null) {
+      id = ++lastConversation;
+      showConversation([{ id, title: conversationTitle(prompt), messages: [] }, ...snapshot.conversations].slice(0, MAX_CONVERSATIONS), id);
+    }
+    addMessage(id, { role: 'user', text: prompt }, { answeringId: id });
+    await send('/api/chat', { prompt }, result => addMessage(id, { role: 'agent', result }, { answeringId: null }));
   }
 
-  function clearConversation() { update({ conversation: [] }); }
+  function newConversation() { showConversation(snapshot.conversations, null); }
+  function openConversation(id) {
+    if (snapshot.conversations.some(c => c.id === id)) showConversation(snapshot.conversations, id);
+  }
+  function deleteConversation(id) {
+    showConversation(snapshot.conversations.filter(c => c.id !== id), snapshot.conversationId === id ? null : snapshot.conversationId);
+  }
+
+  /** Admin only (AG-82): what the rules decide for each role. The server runs nothing. */
+  async function runSecurityTest() {
+    if (!checkExpiry() || snapshot.securityBusy) return;
+    const version = generation;
+    const token = session.token;
+    update({ securityBusy: true, securityError: '', securityChecks: null });
+    try {
+      const response = await request('/api/security-test', { token, controller: new AbortController() });
+      if (!current(version)) return;
+      if (response.status === 401) { reset('anonymous', expiredMessage); return; }
+      if (response.ok && Array.isArray(response.data?.checks)) update({ securityChecks: response.data.checks });
+      else update({ securityError: errorMessage(response.status) });
+    } catch {
+      if (current(version)) update({ securityError: networkMessage });
+    } finally {
+      if (current(version)) update({ securityBusy: false });
+    }
+  }
 
   async function loadDocuments() {
     if (!checkExpiry()) return;
@@ -320,8 +369,10 @@ export function createSessionController({ fetcher = (...args) => fetch(...args),
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    login, logout, loadEvents, loadDocuments, upload, chat, clearConversation, checkExpiry,
+    login, logout, loadEvents, loadDocuments, upload, chat, checkExpiry,
+    newConversation, openConversation, deleteConversation, runSecurityTest,
     loadApprovals, answerApproval, hideApprovalContent,
+    // One call without the AI: no button since AG-82, used by the end-to-end tests.
     simulate: documentId => send('/api/simulate', { tool: 'read_document', arguments: { document_id: documentId } }),
     dispose: () => reset(),
   };
