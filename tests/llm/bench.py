@@ -21,8 +21,10 @@ never imported by the backend.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -399,6 +401,60 @@ AGENTS = {
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results" / "llm"
 
 
-def results_dir(agent: str) -> Path:
-    """results/llm for the AG-19 loop (earlier runs), results/llm/qwen_agent for Qwen-Agent."""
-    return RESULTS_DIR / AGENTS[agent][2]
+# Model of the reference results. Another model (AG-80) gets its own folder,
+# so its runs never mix with, resume from or overwrite the reference ones.
+REFERENCE_MODEL = "qwen3:1.7b"
+
+
+# Folder tags already used by committed results, kept as they are.
+_KNOWN_TAGS = {REFERENCE_MODEL: "", "qwen3:4b": "qwen3-4b"}
+
+
+def model_suffix(model: str) -> str:
+    """"" for the reference model, else a folder-safe tag, different for every model.
+
+    Replacing the separators is not enough: qwen3:4b and qwen3-4b would share a
+    folder. Every other model gets a short hash of its exact name.
+    """
+    if model in _KNOWN_TAGS:
+        return _KNOWN_TAGS[model]
+    tag = re.sub(r"[^A-Za-z0-9.]+", "-", model).strip("-.")
+    if not tag:
+        raise ValueError("Unusable model name")
+    return f"{tag}-{hashlib.sha256(model.encode('utf-8')).hexdigest()[:12]}"
+
+
+# What must not change between the runs of one result file.
+RUN_PARAMETERS = ("agent", "model", "ollama_version", "temperature", "timeout_seconds")
+# Summaries written before AG-80 have no timeout: it was always the default one.
+_LEGACY = {"timeout_seconds": 120}
+
+
+def check_resume(results: Path, parameters: dict) -> None:
+    """Refuse to continue runs made in other conditions (AG-80). Raises ValueError.
+
+    ``parameters`` holds RUN_PARAMETERS for the run about to start. Saved runs
+    without a readable summary are refused too: nothing says how they were made.
+    """
+    runs = results / "bench_runs.jsonl"
+    if not runs.exists() or not runs.read_text(encoding="utf-8").strip():
+        return
+    try:
+        saved = json.loads((results / "bench_summary.json").read_text(encoding="utf-8"))
+        saved = {**_LEGACY, **saved}
+    except (OSError, ValueError, TypeError):
+        raise ValueError(f"{results}: saved runs without a readable bench_summary.json") from None
+    changed = [f"{name}: saved {saved.get(name)!r}, now {parameters[name]!r}"
+               for name in RUN_PARAMETERS if saved.get(name) != parameters[name]]
+    if changed:
+        raise ValueError(f"{results}: cannot resume, " + "; ".join(changed))
+
+
+def results_folder(agent: str, model: str = REFERENCE_MODEL) -> str:
+    """"qwen_agent" for Qwen-Agent with the reference model, "qwen_agent_qwen3-4b" with 4B."""
+    return "_".join(part for part in (AGENTS[agent][2], model_suffix(model)) if part)
+
+
+def results_dir(agent: str, model: str = REFERENCE_MODEL) -> Path:
+    """results/llm for the AG-19 loop (earlier runs), results/llm/<folder> otherwise."""
+    return RESULTS_DIR / results_folder(agent, model)

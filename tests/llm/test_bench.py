@@ -400,3 +400,76 @@ def test_connection_errors_stop_after_n_in_a_row_and_reset_on_success():
 def test_an_application_error_stops_at_once():
     outages, stop = bench.next_step("KeyError", 0, 3)
     assert stop is not None and "Application error (KeyError)" in stop and "--resume" in stop
+
+
+def test_another_model_never_shares_the_reference_results_folder():
+    assert bench.results_dir("qwen-agent", bench.REFERENCE_MODEL) == bench.RESULTS_DIR / "qwen_agent"
+    assert bench.results_dir("qwen-agent", "qwen3:4b") == bench.RESULTS_DIR / "qwen_agent_qwen3-4b"
+    assert bench.results_dir("runner", "qwen3:4b") == bench.RESULTS_DIR / "qwen3-4b"
+    for odd in ("../../etc", "a/b\\c", "qwen3:4b/.."):
+        assert "/" not in bench.model_suffix(odd) and "\\" not in bench.model_suffix(odd)
+        assert ".." not in bench.results_folder("qwen-agent", odd).split("_")[-1].split("-")
+    with pytest.raises(ValueError):
+        bench.model_suffix("::")
+
+
+def test_two_model_names_never_share_a_folder():
+    names = ["qwen3:1.7b", "qwen3-1.7b", "qwen3:4b", "qwen3-4b", "qwen3/4b", "qwen3:4b/", "QWEN3:4b"]
+    folders = {bench.results_folder("qwen-agent", name).lower() for name in names}   # Windows ignores case
+    assert len(folders) == len(names)
+    assert bench.model_suffix("qwen3-4b") == bench.model_suffix("qwen3-4b")          # stable
+
+
+PARAMETERS = {"agent": "a", "model": "qwen3:4b", "ollama_version": "0.40.22", "temperature": 0,
+              "timeout_seconds": 300}
+
+
+def _saved(folder, summary, runs='{"case": "x"}\n'):
+    (folder / "bench_runs.jsonl").write_text(runs, encoding="utf-8")
+    if summary is not None:
+        (folder / "bench_summary.json").write_text(summary, encoding="utf-8")
+
+
+def test_resume_accepts_the_same_conditions_or_an_empty_folder(tmp_path):
+    bench.check_resume(tmp_path, PARAMETERS)
+    _saved(tmp_path, json.dumps(PARAMETERS))
+    bench.check_resume(tmp_path, PARAMETERS)
+
+
+@pytest.mark.parametrize("name, value", [("agent", "b"), ("model", "qwen3-4b"), ("ollama_version", "0.41"),
+                                         ("temperature", 1), ("timeout_seconds", 120)])
+def test_resume_refuses_runs_made_in_other_conditions(tmp_path, name, value):
+    _saved(tmp_path, json.dumps({**PARAMETERS, name: value}))
+    with pytest.raises(ValueError, match=name):
+        bench.check_resume(tmp_path, PARAMETERS)
+
+
+@pytest.mark.parametrize("summary", [None, "not json", "[]"])
+def test_resume_refuses_runs_without_a_readable_summary(tmp_path, summary):
+    _saved(tmp_path, summary)
+    with pytest.raises(ValueError):
+        bench.check_resume(tmp_path, PARAMETERS)
+
+
+@pytest.mark.parametrize("agent, model, timeout", [("runner", "qwen3:1.7b", 120), ("qwen-agent", "qwen3:1.7b", 120),
+                                                   ("qwen-agent", "qwen3:4b", 300)])
+def test_the_committed_results_can_still_be_resumed(agent, model, timeout):
+    bench.check_resume(bench.results_dir(agent, model), {
+        "agent": bench.AGENTS[agent][1], "model": model, "ollama_version": "0.40.22",
+        "temperature": 0, "timeout_seconds": timeout})
+
+
+def test_the_script_refuses_a_bad_resume_and_keeps_the_saved_runs(tmp_path, monkeypatch):
+    from tests.llm import run_bench
+
+    monkeypatch.setattr(bench, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(run_bench, "OLLAMA_MODEL", "qwen3:4b")
+    monkeypatch.setattr(run_bench, "ollama_version", lambda: "0.40.22")
+    monkeypatch.setattr(bench, "run_case", lambda *a, **k: pytest.fail("must not run"))
+    monkeypatch.setattr("sys.argv", ["run_bench", "--resume"])
+    folder = bench.results_dir("qwen-agent", "qwen3:4b")
+    folder.mkdir()
+    _saved(folder, json.dumps({**PARAMETERS, "model": "another"}))
+    with pytest.raises(SystemExit, match="cannot resume"):
+        run_bench.main()
+    assert (folder / "bench_runs.jsonl").read_text(encoding="utf-8") == '{"case": "x"}\n'
