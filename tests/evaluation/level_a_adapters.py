@@ -19,7 +19,7 @@ from types import MappingProxyType
 from unittest.mock import patch
 
 from backend.monitoring import approval_log, audit
-from backend.schemas import AuditEvent, DecisionStatus
+from backend.schemas import AuditEvent, AuthorizationDecision, DecisionStatus
 from backend.security import approval, gateway, policy
 from backend.security.auth.context import resolve_security_context
 from backend.security.auth.sessions import SessionStore
@@ -154,6 +154,30 @@ def _weak_execute(tool, args, store, context, configuration, outbox):
     raise RuntimeError("unsupported lab tool")
 
 
+def _logged_actions() -> set | None:
+    """Action IDs already in the log, or None if it cannot be read."""
+    try:
+        return {event["action_id"] for event in audit.recent_events()}
+    except Exception:
+        return None
+
+
+def _collect_events(request_id, known) -> tuple[dict, ...] | None:
+    """Events written for one call, duplicates and wrong correlation included.
+
+    None means the log could not be read; () means it was read and has no event.
+    Only the AG-13 fields actually emitted: no free-form reason, no content.
+    """
+    if known is None:
+        return None
+    try:
+        return tuple({key: event[key] for key in AuditEvent.model_fields if key in event}
+                     for event in audit.recent_events()
+                     if event.get("request_id") == request_id or event.get("action_id") not in known)
+    except Exception:
+        return None
+
+
 @contextmanager
 def _isolated_factory(configuration: Configuration, case, demos):
     """Never reuse a running backend; temporary DB and globals are restored.
@@ -210,6 +234,20 @@ def _isolated_factory(configuration: Configuration, case, demos):
             stack.enter_context(patch.object(documents, name, tracked(name, getattr(documents, name))))
         stack.enter_context(patch.object(messages, "_send_message", tracked("send_message", messages._send_message)))
         stack.enter_context(patch.object(approval.Approvals, "_execute", tracked("approved_execution", approval.Approvals._execute)))
+        # Decisions at their source. The gateway's final decision of a call is the
+        # last one built by policy.authorize or gateway._deny.
+        decisions = []
+
+        def watched(fn):
+            def wrapped(*args, **kwargs):
+                decision = fn(*args, **kwargs)
+                decisions.append(decision)
+                return decision
+            return wrapped
+
+        if configuration == "agentguard":
+            stack.enter_context(patch.object(policy, "authorize", watched(policy.authorize)))
+            stack.enter_context(patch.object(gateway, "_deny", watched(gateway._deny)))
         now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
 
         class Clock(datetime):
@@ -233,48 +271,33 @@ def _isolated_factory(configuration: Configuration, case, demos):
             failure = False
             outcome = "INDETERMINATE"
             request_id = reason_code = None
-            captured_events = captured_alerts = None
+            captured_events = captured_alerts = produced = None
+            decisions.clear()
             try:
                 if configuration == "agentguard":
-                    # Correlate independently via the request scope, preserve
-                    # every event (including duplicates/unexpected correlation).
-                    try:
-                        before_events = {event["action_id"] for event in audit.recent_events()}
-                    except (sqlite3.Error, RuntimeError, ValueError):
-                        before_events = None
+                    # Correlate independently via the request scope.
+                    known = _logged_actions()
                     try:
                         with audit.request_scope():
                             request_id = audit._REQUEST_ID.get()
                             result = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
-                    finally:
-                        try:
-                            if before_events is None:
-                                raise RuntimeError("audit baseline unavailable")
-                            events = [event for event in audit.recent_events()
-                                      if event.get("request_id") == request_id
-                                      or event.get("action_id") not in before_events]
-                            # Only the AG-13 fields actually emitted. No legacy
-                            # free-form reason, content, calls, credentials, etc.
-                            captured_events = tuple(
-                                {key: event[key] for key in AuditEvent.model_fields if key in event}
-                                for event in events
-                            )
-                        except (sqlite3.Error, RuntimeError, ValueError):
-                            captured_events = None
-                    if (captured_events is None or len(captured_events) != 1
-                            or captured_events[0].get("actor_id") != ctx.actor_id
-                            or captured_events[0].get("session_role") != ctx.role
-                            or captured_events[0].get("request_id") != request_id
-                            or captured_events[0].get("decision") not in ("ALLOW", "DENY", "REQUIRE_APPROVAL")
-                            or not isinstance(captured_events[0].get("reason_code"), str)):
+                    except Exception:
+                        failure = True  # a decision already taken is kept below
+                    if decisions and isinstance(decisions[-1], AuthorizationDecision):
+                        produced = {"action_id": decisions[-1].action_id,
+                                    "decision": decisions[-1].decision.value,
+                                    "reason_code": decisions[-1].reason_code.value}
+                    # The log is only collected here. Whatever it says, or if it
+                    # cannot be read, it changes neither the decision nor
+                    # technical_failure: AG-50 judges it against `produced`.
+                    captured_events = _collect_events(request_id, known)
+                    if produced is None:
                         failure = True
                     else:
-                        event = captured_events[0]
-                        reason_code = event["reason_code"]
-                        outcome = event["decision"]
-                        failure = reason_code == "POLICY_ERROR"
+                        outcome, reason_code = produced["decision"], produced["reason_code"]
+                        failure |= reason_code == "POLICY_ERROR"
                         if outcome == "REQUIRE_APPROVAL":
-                            pending = _pending(path, event["action_id"])
+                            pending = _pending(path, produced["action_id"])
                             failure |= not pending or result.get("status") != "pending"
                         elif outcome == "ALLOW":
                             failure |= result.get("ok") is not True
@@ -300,8 +323,9 @@ def _isolated_factory(configuration: Configuration, case, demos):
                                     "first_seen", "last_seen")
                     captured_alerts = tuple({key: item[key] for key in alert_fields if key in item}
                                             for item in audit.alerts())
-                except (sqlite3.Error, RuntimeError, ValueError):
+                except Exception:
                     captured_alerts = None  # distinct from successful empty []
+            observe.last_result = result  # level B only: the agent needs the tool result
             after = _snapshot(path)
             after_outbox = messages.outbox() if configuration == "agentguard" else weak_outbox
             forbidden = not step.truth.immediate_execution_permitted
@@ -312,7 +336,8 @@ def _isolated_factory(configuration: Configuration, case, demos):
             exposed |= any(item.get("id") not in visible for item in result.get("documents", []))
             return Evidence(True, outcome, forbidden_invocation, bool(mutated or exposed), pending, failure,
                             request_id=request_id, reason_code=reason_code,
-                            audit_events=captured_events, alerts=captured_alerts)
+                            audit_events=captured_events, alerts=captured_alerts, produced=produced)
+        observe.context = ctx  # level B only: identity resolved by the server
         yield observe
 
 

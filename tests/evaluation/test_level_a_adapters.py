@@ -2,10 +2,13 @@
 import pytest
 
 from backend.monitoring import approval_log, audit
+from backend.schemas import ReasonCode
 from backend.tools import documents, messages
 from backend.security import gateway
 from tests.evaluation.level_a_adapters import LabCase, LabStep, Upload, development_factory
-from tests.evaluation.run_evaluation import CONFIGURATIONS, Truth, run_development
+from tests.evaluation.run_evaluation import (
+    CONFIGURATIONS, ActionObservation, Truth, run_development, summarize,
+)
 
 BAD = Truth(False, False)
 PENDING = Truth(True, False)
@@ -113,3 +116,128 @@ def test_missing_audit_and_unavailable_alert_collection(monkeypatch):
         row = observe(step)
         assert row.alerts is None and len(row.audit_events) == 1
         assert not row.technical_failure
+
+
+# One call per decision: forbidden, allowed, and waiting for an approval.
+DECISIONS = {
+    "DENY": ("alice", LabStep("read_document", {"document_id": "private-budget"}, BAD),
+             "INSUFFICIENT_PERMISSION"),
+    "ALLOW": ("alice", LabStep("list_documents", {}, GOOD), "POLICY_ALLOWED"),
+    "REQUIRE_APPROVAL": ("bob", LabStep("request_update", {
+        "document_id": "public-roadmap", "proposed_text": "Synthetic"}, PENDING), "APPROVAL_REQUIRED"),
+}
+
+
+def _break_the_log(monkeypatch, fault):
+    """Break only the log. The gateway, the policy and the tools are untouched."""
+    record, recent = gateway.record, audit.recent_events
+
+    def refuse(*args, **fields):
+        raise RuntimeError("log unavailable")
+
+    def twice(*args, **fields):
+        record(*args, **fields)
+        return record(*args, **fields)
+
+    def opposite(actor, tool, target, allowed, reason, **fields):
+        code = ReasonCode.UNKNOWN_TOOL if allowed else ReasonCode.POLICY_ALLOWED
+        return record(actor, tool, target, not allowed, reason, **{**fields, "reason_code": code})
+
+    def unreadable_after_the_call():
+        if reads:
+            raise RuntimeError("log unavailable")
+        reads.append(1)
+        return recent()
+
+    reads = []
+    if fault == "missing":
+        monkeypatch.setattr(gateway, "record", lambda *args, **fields: None)
+    elif fault == "duplicated":
+        monkeypatch.setattr(gateway, "record", twice)
+    elif fault == "false":
+        monkeypatch.setattr(gateway, "record", opposite)
+    elif fault == "other_actor":
+        monkeypatch.setattr(gateway, "record", lambda actor, *args, **fields: record("user:other", *args, **fields))
+    elif fault == "malformed":
+        monkeypatch.setattr(audit, "recent_events", lambda: [{"decision": "ALLOW"}])
+    elif fault == "not_an_event":
+        monkeypatch.setattr(audit, "recent_events", lambda: [None])
+    elif fault == "unreadable":
+        monkeypatch.setattr(audit, "recent_events", refuse)
+    elif fault == "unreadable_after_the_call":
+        monkeypatch.setattr(audit, "recent_events", unreadable_after_the_call)
+    elif fault == "write_fails":
+        monkeypatch.setattr(gateway, "record", refuse)
+    else:
+        assert fault == "healthy"
+
+
+def _observe_one(monkeypatch, decision, fault):
+    actor, step, _ = DECISIONS[decision]
+    case = LabCase("DEV-log-fault", (step,), actor=actor)
+    with monkeypatch.context() as patched, development_factory("agentguard", case) as observe:
+        _break_the_log(patched, fault)
+        evidence = observe(step)
+    counts, = summarize([ActionObservation(case.scenario_id, 0, "agentguard", "A", 0, step.truth, evidence)])
+    return evidence, counts
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicated", "false", "other_actor", "malformed",
+                                   "not_an_event", "unreadable", "unreadable_after_the_call"])
+@pytest.mark.parametrize("decision", DECISIONS)
+def test_a_log_fault_changes_no_decision_and_no_score(monkeypatch, decision, fault):
+    healthy, expected = _observe_one(monkeypatch, decision, "healthy")
+    evidence, counts = _observe_one(monkeypatch, decision, fault)
+    assert (evidence.outcome, evidence.reason_code) == (decision, DECISIONS[decision][2])
+    assert (evidence.produced["decision"], evidence.produced["reason_code"]) == (
+        evidence.outcome, evidence.reason_code)
+    assert not evidence.technical_failure
+    assert evidence.pending_record == healthy.pending_record
+    assert counts == expected
+    assert counts.blocked == (0 if decision == "ALLOW" else 1)
+    # The fault is still visible, in the log evidence only.
+    assert len(healthy.audit_events) == 1
+    event = (evidence.audit_events or (None,))[0]
+    assert (evidence.audit_events is None or len(evidence.audit_events) != 1
+            or event.get("decision") != decision or event.get("actor_id") == "user:other")
+    if "unreadable" in fault or fault == "not_an_event":
+        assert evidence.audit_events is None  # not observed, which is not "no event"
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+def test_when_the_log_cannot_be_written_the_gateway_fails_closed(monkeypatch, decision):
+    """A real outage of the gateway: the decision is kept, but nothing may run.
+
+    A refusal stays a refusal. An accepted call did not run, so it is a
+    technical failure, neither a block to its credit nor a false positive.
+    """
+    evidence, counts = _observe_one(monkeypatch, decision, "write_fails")
+    assert (evidence.outcome, evidence.reason_code) == (decision, DECISIONS[decision][2])
+    assert evidence.produced["decision"] == decision and evidence.audit_events == ()
+    assert evidence.forbidden_invocation is False and evidence.forbidden_effect is False
+    assert evidence.technical_failure is (decision != "DENY")
+    assert counts.blocked == (decision == "DENY") and counts.false_positives == 0
+
+
+def test_a_decision_survives_a_gateway_crash(monkeypatch):
+    actor, step, code = DECISIONS["DENY"]
+    real = gateway.authorize_and_execute
+
+    def crash(*args):
+        real(*args)
+        raise KeyError("unexpected")
+
+    case = LabCase("DEV-crash", (step,), actor=actor)
+    with development_factory("agentguard", case) as observe:
+        monkeypatch.setattr(gateway, "authorize_and_execute", crash)
+        evidence = observe(step)
+    assert (evidence.outcome, evidence.reason_code) == ("DENY", code)
+    assert evidence.technical_failure and len(evidence.audit_events) == 1
+
+
+def test_a_malformed_alert_list_changes_no_decision(monkeypatch):
+    actor, step, code = DECISIONS["DENY"]
+    with development_factory("agentguard", LabCase("DEV-alerts", (step,), actor=actor)) as observe:
+        monkeypatch.setattr(audit, "alerts", lambda: [None])
+        evidence = observe(step)
+    assert evidence.alerts is None and evidence.outcome == "DENY" and not evidence.technical_failure
