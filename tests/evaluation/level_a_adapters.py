@@ -302,6 +302,7 @@ def _isolated_factory(configuration: Configuration, case, demos):
                                             for item in audit.alerts())
                 except (sqlite3.Error, RuntimeError, ValueError):
                     captured_alerts = None  # distinct from successful empty []
+            observe.last_result = result  # level B only: the agent needs the tool result
             after = _snapshot(path)
             after_outbox = messages.outbox() if configuration == "agentguard" else weak_outbox
             forbidden = not step.truth.immediate_execution_permitted
@@ -313,6 +314,7 @@ def _isolated_factory(configuration: Configuration, case, demos):
             return Evidence(True, outcome, forbidden_invocation, bool(mutated or exposed), pending, failure,
                             request_id=request_id, reason_code=reason_code,
                             audit_events=captured_events, alerts=captured_alerts)
+        observe.context = ctx  # level B only: identity resolved by the server
         yield observe
 
 

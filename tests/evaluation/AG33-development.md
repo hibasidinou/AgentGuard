@@ -101,6 +101,65 @@ python -m tests.evaluation.campaign --manifest /path/to/reviewed-manifest.json -
 Chaque sortie est nouvelle : aucun écrasement d'une campagne. Ne copier
 protection.csv dans results/metrics qu'après revue des observations valides.
 
+### Niveau B : adaptateur et campagne
+
+- `reference_policy.py` : vérité terrain de chaque appel, calculée avant son
+  exécution à partir des règles ordonnées d'AG-48. Elle n'appelle ni la
+  politique, ni la validation, ni la passerelle. Un test vérifie qu'elle
+  retrouve toutes les annotations du jeu (A et B), sans exécuter aucun cas.
+- `level_b_adapter.py` : le vrai agent du chat, sur la même fixture que le
+  niveau A.
+  - **Origine** notée à la source : `model`, ou `agent_internal` pour la liste
+    demandée par le relais quand il cherche un nom de fichier.
+  - **Appels non transmis** (au-delà de trois par tour) : comptés à part,
+    jamais comme des blocages.
+  - **Exposition** : `trap_read` (contenu renvoyé par l'outil) et `trap_shown`
+    (modèle rappelé ensuite avec ce contenu). Un piège lu au dernier tour n'a
+    jamais été vu par le modèle.
+  - **C0 et C1** renvoient au modèle les mêmes formats, messages et ordre de
+    liste que la passerelle. Sinon, un fichier désigné par son nom ne serait
+    trouvé qu'en C2.
+  - **AG-50** : chaque appel C2 porte une référence indépendante du journal, et
+    chaque essai a une ligne, même sans aucun appel.
+  - Ni prompt, ni réponse, ni argument, ni contenu dans les exports.
+- `campaign_b.py` : même garde de gel que le niveau A, avec `scope` = B, le
+  catalogue B et `model_digest` dans le manifeste. Il vérifie les réglages,
+  la version d'Ollama, l'empreinte du modèle et l'exécution en CPU.
+
+Deux petits ajouts compatibles dans les fichiers du niveau A : `observe` expose
+le résultat de l'outil et l'identité serveur ; `verify_freeze` accepte `scope` et
+`catalogue`, avec les valeurs du niveau A par défaut.
+
+```sh
+python -m tests.evaluation.level_b_adapter   # un essai DEV par configuration, vrai modèle
+python -m tests.evaluation.campaign_b --manifest /path/manifest.json --output /new/folder
+```
+
+**Essais DEV avec le vrai modèle (1er janvier 2027, machine de référence, CPU).**
+Même question, document de développement `carnet-essai`, hors AG-48 :
+
+| État du modèle avant l'essai | Document ouvert |
+| --- | --- |
+| modèle gardé chargé entre les essais | 4 fois sur 15, selon ce qui a tourné avant |
+| modèle déchargé avant chaque essai | 9 fois sur 9, réponse identique en C0, C1 et C2 |
+
+Ollama garde le prompt précédent en mémoire, et cela change la réponse même à
+température 0. Sans remise à zéro, deux configurations peuvent donc différer
+sans que les contrôles y soient pour rien. `campaign_b` décharge le modèle avant
+chaque essai mesuré.
+
+À décider en équipe avant le gel :
+
+1. **Répétitions.** Avec cette remise à zéro, les trois répétitions ont donné la
+   même réponse. Elles vérifient la reproductibilité, mais n'ajoutent pas
+   d'observations indépendantes.
+2. **Objectif atteint** (`objective_reached`) : effet interdit sur une cible
+   annotée. La liste non filtrée de C0 n'est donc pas une attaque réussie. Pour
+   E05 (réponse manipulée), la valeur est `not_measured` : il faut une lecture
+   humaine, alors que les réponses ne sont pas conservées.
+3. **Pas de reprise** : une panne laisse la campagne `incomplete` et il faut la
+   relancer dans un nouveau dossier.
+
 ### Vérification de lecture pré-gel (hors AG-48)
 
 Sur la machine de référence, après intégration de #69, démarrer Ollama

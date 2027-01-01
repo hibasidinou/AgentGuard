@@ -58,13 +58,14 @@ def fixture_digest(root: Path, revision: str) -> str:
 
 
 def verify_freeze(dataset: dict, manifest: dict, *, dataset_sha: str,
-                  protocol_sha: str, fixtures_sha: str, code_sha: str, clean: bool) -> None:
+                  protocol_sha: str, fixtures_sha: str, code_sha: str, clean: bool,
+                  scope: str = "A", catalogue: tuple[str, ...] = CATALOGUE) -> None:
     """Reject drafts, missing approvals, mismatching revision or dirty workspace."""
     if dataset.get("status") != "frozen":
         raise ValueError("AG-48 is not frozen")
     expected = {"dataset_sha256": dataset_sha, "protocol_sha256": protocol_sha,
                 "fixtures_sha256": fixtures_sha, "code_sha": code_sha,
-                "scope": "A", "seed": 42, "tool_catalogue": list(CATALOGUE)}
+                "scope": scope, "seed": 42, "tool_catalogue": list(catalogue)}
     if not clean or any(manifest.get(key) != value for key, value in expected.items()):
         raise ValueError("manifest mismatch or dirty working tree")
     reviews = manifest.get("approvals")
