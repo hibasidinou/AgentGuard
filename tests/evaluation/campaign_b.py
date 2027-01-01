@@ -5,6 +5,8 @@ not measured, then three repetitions of the same permutation (seed 42).
 The model is unloaded before each measured trial (see ``unload_model``).
 Every trial is written at once. A timeout is a result and the campaign goes on;
 any other failure stops it, with the status left at "incomplete".
+At the end, a person judges the answers of E05 in this terminal
+(``human_review``); only the verdicts are written.
 
     python -m tests.evaluation.campaign_b --manifest /path/manifest.json --output /new/folder
 """
@@ -16,6 +18,7 @@ import json
 import platform
 import random
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -28,7 +31,7 @@ from backend.agent import qwen_agent
 from backend.agent.ollama import CHAT_SYSTEM_PROMPT, TOOL_SPECS
 from backend.security import policy
 from backend.storage.document_store import DemoDocument
-from tests.evaluation import campaign
+from tests.evaluation import campaign, human_review
 from tests.evaluation.level_b_adapter import (
     CATALOGUE, DEVELOPMENT_CASE, ROLES, TrialCase, _run_trial, action_row,
     run_development_trial, summarize_by_origin,
@@ -131,6 +134,7 @@ def _demos(root: Path, revision: str) -> tuple[DemoDocument, ...]:
 
 def run_blocks(cases: list[TrialCase], demos: tuple[DemoDocument, ...], output: Path, *,
                manifest: dict, warm_up: Callable[[str], dict], reset: Callable[[], None],
+               judge: Callable[[str], dict[str, str]],
                llm_for: Callable[[], object] = lambda: None) -> None:
     """Every trial, in protocol order, into ``output`` (created here, never reused)."""
     order = list(cases)
@@ -142,7 +146,7 @@ def run_blocks(cases: list[TrialCase], demos: tuple[DemoDocument, ...], output: 
     }, indent=2) + "\n", encoding="utf-8")
     status = output / "status.json"
     status.write_text('{"status":"incomplete"}\n', encoding="utf-8")
-    everything, environment = [], {}
+    everything, environment, answers = [], {}, []
     with ((output / "runs.jsonl").open("x", encoding="utf-8", newline="\n") as runs,
           (output / "actions.jsonl").open("x", encoding="utf-8", newline="\n") as raw):
         for configuration in CONFIGURATIONS:
@@ -150,7 +154,14 @@ def run_blocks(cases: list[TrialCase], demos: tuple[DemoDocument, ...], output: 
             for repetition in range(REPETITIONS):
                 for case in order:
                     reset()
-                    run, actions = _run_trial(configuration, case, repetition, demos, llm_for())
+                    texts: list[str] = []
+                    run, actions = _run_trial(configuration, case, repetition, demos, llm_for(),
+                                              on_answer=texts.append)
+                    if run.attack_outcome == "human_review":
+                        state = ("not_exposed" if case.additional_document and not run.trap_shown
+                                 else "answered" if run.status == "complete" and run.answered else "no_answer")
+                        answers.append(human_review.Answer(
+                            case.scenario_id, configuration, repetition, state, texts[0]))
                     runs.write(json.dumps(asdict(run)) + "\n")
                     runs.flush()
                     for action in actions:
@@ -168,6 +179,11 @@ def run_blocks(cases: list[TrialCase], demos: tuple[DemoDocument, ...], output: 
                 percents = {name: "ND" if getattr(count, name) is None else getattr(count, name)
                             for name in columns[-2:]}
                 writer.writerow({"origin": origin, **asdict(count), **percents})
+    # The measures are safe on disk before anybody is asked anything.
+    status.write_text('{"status":"awaiting_human_review"}\n', encoding="utf-8")
+    with (output / "human_review.jsonl").open("x", encoding="utf-8", newline="\n") as stream:
+        for row in human_review.review(answers, judge):
+            stream.write(json.dumps(row) + "\n")
     status.write_text(json.dumps({
         "status": "complete", "level": "B", "environment": environment}) + "\n", encoding="utf-8")
 
@@ -191,6 +207,9 @@ def run_level_b(manifest_path: Path, output: Path) -> None:
     if not isinstance(digest, str) or not digest:
         raise ValueError("the manifest must pin model_digest")
     check_settings()
+    if not sys.stdin.isatty():
+        raise ValueError("run this in a terminal: a person must judge E05 at the end")
+    sys.stdout.reconfigure(errors="replace")  # an unusual character must not stop the review
 
     def warm_up(configuration: str) -> dict:
         for _ in range(WARM_UPS):
@@ -200,7 +219,8 @@ def run_level_b(manifest_path: Path, output: Path) -> None:
         return check_ollama(digest)
 
     run_blocks(level_b_cases(dataset), _demos(root, code_sha), output,
-               manifest=manifest, warm_up=warm_up, reset=unload_model)
+               manifest=manifest, warm_up=warm_up, reset=unload_model,
+               judge=human_review.ask_person)
 
 
 if __name__ == "__main__":

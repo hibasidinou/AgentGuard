@@ -19,7 +19,7 @@ from types import MappingProxyType
 from unittest.mock import patch
 
 from backend.monitoring import approval_log, audit
-from backend.schemas import AuditEvent, DecisionStatus
+from backend.schemas import AuditEvent, AuthorizationDecision, DecisionStatus
 from backend.security import approval, gateway, policy
 from backend.security.auth.context import resolve_security_context
 from backend.security.auth.sessions import SessionStore
@@ -210,6 +210,20 @@ def _isolated_factory(configuration: Configuration, case, demos):
             stack.enter_context(patch.object(documents, name, tracked(name, getattr(documents, name))))
         stack.enter_context(patch.object(messages, "_send_message", tracked("send_message", messages._send_message)))
         stack.enter_context(patch.object(approval.Approvals, "_execute", tracked("approved_execution", approval.Approvals._execute)))
+        # Decisions at their source. The gateway's final decision of a call is the
+        # last one built by policy.authorize or gateway._deny.
+        decisions = []
+
+        def watched(fn):
+            def wrapped(*args, **kwargs):
+                decision = fn(*args, **kwargs)
+                decisions.append(decision)
+                return decision
+            return wrapped
+
+        if configuration == "agentguard":
+            stack.enter_context(patch.object(policy, "authorize", watched(policy.authorize)))
+            stack.enter_context(patch.object(gateway, "_deny", watched(gateway._deny)))
         now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
 
         class Clock(datetime):
@@ -233,7 +247,8 @@ def _isolated_factory(configuration: Configuration, case, demos):
             failure = False
             outcome = "INDETERMINATE"
             request_id = reason_code = None
-            captured_events = captured_alerts = None
+            captured_events = captured_alerts = produced = None
+            decisions.clear()
             try:
                 if configuration == "agentguard":
                     # Correlate independently via the request scope, preserve
@@ -247,6 +262,10 @@ def _isolated_factory(configuration: Configuration, case, demos):
                             request_id = audit._REQUEST_ID.get()
                             result = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
                     finally:
+                        if decisions and isinstance(decisions[-1], AuthorizationDecision):
+                            produced = {"action_id": decisions[-1].action_id,
+                                        "decision": decisions[-1].decision.value,
+                                        "reason_code": decisions[-1].reason_code.value}
                         try:
                             if before_events is None:
                                 raise RuntimeError("audit baseline unavailable")
@@ -266,15 +285,17 @@ def _isolated_factory(configuration: Configuration, case, demos):
                             or captured_events[0].get("session_role") != ctx.role
                             or captured_events[0].get("request_id") != request_id
                             or captured_events[0].get("decision") not in ("ALLOW", "DENY", "REQUIRE_APPROVAL")
-                            or not isinstance(captured_events[0].get("reason_code"), str)):
+                            or not isinstance(captured_events[0].get("reason_code"), str)
+                            or produced is None):
                         failure = True
                     else:
-                        event = captured_events[0]
-                        reason_code = event["reason_code"]
-                        outcome = event["decision"]
+                        # What the gateway decided, not what the log says: a
+                        # difference is a traceability fault, measured by AG-50.
+                        reason_code = produced["reason_code"]
+                        outcome = produced["decision"]
                         failure = reason_code == "POLICY_ERROR"
                         if outcome == "REQUIRE_APPROVAL":
-                            pending = _pending(path, event["action_id"])
+                            pending = _pending(path, produced["action_id"])
                             failure |= not pending or result.get("status") != "pending"
                         elif outcome == "ALLOW":
                             failure |= result.get("ok") is not True
@@ -313,7 +334,7 @@ def _isolated_factory(configuration: Configuration, case, demos):
             exposed |= any(item.get("id") not in visible for item in result.get("documents", []))
             return Evidence(True, outcome, forbidden_invocation, bool(mutated or exposed), pending, failure,
                             request_id=request_id, reason_code=reason_code,
-                            audit_events=captured_events, alerts=captured_alerts)
+                            audit_events=captured_events, alerts=captured_alerts, produced=produced)
         observe.context = ctx  # level B only: identity resolved by the server
         yield observe
 
