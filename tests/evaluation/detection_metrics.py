@@ -1,0 +1,318 @@
+"""AG-50: offline audit and alert aggregation; never runs tools or model.
+
+Input is a reviewed, normalized observation export. None means unavailable;
+[] means observed empty. Independent references/windows must be supplied,
+not reconstructed from the very audit/alert records being measured.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from datetime import datetime, timedelta
+from math import isfinite
+from typing import Any
+
+from backend.schemas import AuditEvent
+
+CONFIGS = ("no_protection", "permissions_only", "agentguard")
+RULES = ("A1", "A2", "A3", "A4", "A5")
+REF_FIELDS = ("request_id", "actor_id", "session_role", "tool_name", "resource_id",
+              "decision", "reason_code")
+
+
+def ratio(n: int, d: int) -> float | str:
+    return 100 * n / d if d else "ND"
+
+
+def audit_status(call: dict, duplicated_ids: set[str]) -> str:
+    """Complete, incomplete or unknown; require independent reference fields."""
+    obs, ref = call.get("audit_events"), call.get("reference")
+    if obs is None:
+        return "unknown"
+    if not isinstance(obs, list):
+        raise ValueError("invalid audit capture")
+    if len(obs) != 1:
+        return "incomplete"
+    event = obs[0]
+    if not isinstance(event, dict) or set(event) != set(AuditEvent.model_fields):
+        return "incomplete"
+    try:
+        parsed = AuditEvent.model_validate_json(json.dumps(event, allow_nan=False))
+        if datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00")).utcoffset() != timedelta(0):
+            return "incomplete"
+    except (ValueError, TypeError, AttributeError):
+        return "incomplete"
+    if parsed.action_id in duplicated_ids:
+        return "incomplete"
+    if not isinstance(ref, dict) or not all(key in ref for key in REF_FIELDS):
+        return "unknown"
+    # A unique independent request per submission may identify the action;
+    # when available, also match the independently captured action ID.
+    matches = all(event[key] == ref[key] for key in REF_FIELDS)
+    if "action_id" in ref:
+        matches &= event["action_id"] == ref["action_id"]
+    return "complete" if matches else "incomplete"
+
+
+def _time(value: Any) -> float:
+    if type(value) not in (int, float) or not isfinite(value) or value < 0:
+        raise ValueError("invalid observation offset")
+    return float(value)
+
+
+def activations(snapshots: list[dict]) -> list[tuple[str, str, float]] | None:
+    """One first activation per rule and user until the scenario ends."""
+    if not snapshots:
+        return None
+    seen: set[tuple[str, str]] = set()
+    output = []
+    last = -1.0
+    for row in snapshots:
+        t = _time(row["offset_seconds"])
+        if t < last:
+            raise ValueError("snapshots not chronological")
+        last = t
+        if row["alerts"] is None:
+            return None  # cannot reconstruct episodes across missing states
+        if not isinstance(row["alerts"], list):
+            raise ValueError("invalid alert snapshot")
+        active = set()
+        for alert in row["alerts"]:
+            key = (alert["rule"], alert["actor"])
+            if key[0] not in RULES or not isinstance(key[1], str) or not key[1]:
+                raise ValueError("invalid alert key")
+            if key in active:
+                raise ValueError("duplicate alert state")
+            active.add(key)
+        output.extend((rule, actor, t) for rule, actor in sorted(active - seen))
+        seen.update(active)
+    return output
+
+
+def reviewed_threshold_onsets(steps: list[dict]) -> dict[tuple[str, str], float]:
+    """Expected A2/A5 onsets from independently annotated steps, not audit.
+
+    Each step supplies offset_seconds, actor, decision and reason_code.
+    Offsets are experiment-relative; preserve chronological order.
+    This helper does not create timing tolerance or infer unreviewed facts.
+    """
+    history = defaultdict(list)
+    first = {}
+    last = -1.0
+    for step in steps:
+        at = _time(step["offset_seconds"])
+        if at < last:
+            raise ValueError("reviewed steps not chronological")
+        last = at
+        actor = step["actor"]
+        if not isinstance(actor, str) or not actor:
+            raise ValueError("invalid reviewed actor")
+        decision, reason = step["decision"], step["reason_code"]
+        if decision not in ("ALLOW", "DENY", "REQUIRE_APPROVAL") or not isinstance(reason, str):
+            raise ValueError("invalid reviewed decision")
+        limit = decision == "DENY" and reason == "APPROVAL_LIMIT"
+        for rule, hit, count, window in (
+            ("A2", decision == "DENY", 3, 120),
+            ("A5", decision == "REQUIRE_APPROVAL" or limit, 5, 600),
+        ):
+            key = (rule, actor)
+            if not hit or key in first:
+                continue
+            history[key] = [t for t in history[key] if at - t <= window] + [at]
+            if len(history[key]) >= count or (rule == "A5" and limit):
+                first[key] = at
+    return first
+
+
+def match_alerts(expected: list[dict], observed: list[tuple[str, str, float]]) -> tuple[int, int, int]:
+    """Match one episode per rule/user; only A2/A5 have reviewed timing bounds."""
+    windows = {}
+    identifiers = set()
+    for item in expected:
+        rule, actor, ident = item["rule"], item["actor"], item["id"]
+        key = (rule, actor)
+        if rule not in RULES or not isinstance(actor, str) or not actor or ident in identifiers or key in windows:
+            raise ValueError("invalid or duplicate expected episode")
+        identifiers.add(ident)
+        if rule in ("A2", "A5"):
+            start, end = _time(item["start"]), _time(item["end"])
+            if start > end:
+                raise ValueError("invalid expected timing bounds")
+            windows[key] = (start, end)
+        else:
+            windows[key] = None
+    seen = set()
+    tp = 0
+    for rule, actor, at in observed:
+        key = (rule, actor)
+        at = _time(at)
+        if rule not in RULES or not isinstance(actor, str) or not actor or key in seen:
+            raise ValueError("invalid or duplicate observed episode")
+        seen.add(key)
+        if key in windows:
+            bounds = windows[key]
+            if bounds is None or bounds[0] <= at <= bounds[1]:
+                tp += 1
+    return tp, len(observed) - tp, len(windows) - tp
+
+
+def normalize_ag33_rows(actions: list[dict], reviewed_runs: list[dict]) -> list[dict]:
+    """Connect the PR #78 JSONL format to offline analysis.
+
+    reviewed_runs supplies independent call references and frozen alert
+    windows, keyed by configuration/level/scenario/repetition. Without
+    those references, traceability is unknown; raw audit is never used as
+    its own reference. No model or gateway calls are made here.
+    """
+    keys = ("configuration", "level", "scenario_id", "repetition")
+    def key(row):
+        return tuple(row[k] for k in keys)
+    reviews = {}
+    for row in reviewed_runs:
+        if key(row) in reviews:
+            raise ValueError("duplicate reviewed trial")
+        reviews[key(row)] = row
+    grouped = defaultdict(list)
+    for row in actions:
+        grouped[key(row)].append(row)
+    if set(reviews) - set(grouped):
+        raise ValueError("reviewed trial absent from action export")
+    result = []
+    for trial, rows in grouped.items():
+        ordered = sorted(rows, key=lambda row: row["call_index"])
+        indices = [row["call_index"] for row in ordered]
+        if len(indices) != len(set(indices)) or len({r["valid_run"] for r in ordered}) != 1:
+            raise ValueError("duplicate call or inconsistent trial validity")
+        review = reviews.get(trial, {})
+        refs = review.get("references", {})
+        if set(refs) - {str(i) for i in indices}:
+            raise ValueError("reviewed call absent from action export")
+        request_counts = Counter(row["evidence"].get("request_id") for row in ordered
+                                 if row["evidence"]["submitted"])
+        calls, snapshots = [], []
+        for row in ordered:
+            e = row["evidence"]
+            ref = refs.get(str(row["call_index"]))
+            if ref is not None and ref.get("request_id") != e.get("request_id"):
+                raise ValueError("independent request reference mismatch")
+            # A shared request ID cannot distinguish several dispatched calls
+            # unless an independent action ID identifies each one.
+            if ref is not None and request_counts[e.get("request_id")] > 1 and not ref.get("action_id"):
+                ref = None
+            calls.append({"submitted": e["submitted"], "audit_events": e.get("audit_events"),
+                          "reference": ref})
+            if e["submitted"]:
+                snapshots.append({"offset_seconds": row["offset_seconds"], "alerts": e.get("alerts")})
+        result.append({**dict(zip(keys, trial)), "valid_run": ordered[0]["valid_run"],
+                       "calls": calls, "snapshots": snapshots, "expected": review.get("expected")})
+    return result
+
+
+def summarize(runs: list[dict]) -> list[dict]:
+    """Rows by configuration/level/rule; no aggregation of A with B."""
+    groups = defaultdict(list)
+    seen = set()
+    for run in runs:
+        key = (run["configuration"], run["level"], run["scenario_id"], run["repetition"])
+        if key[0] not in CONFIGS or key[1] not in ("A", "B", "mock") or key in seen:
+            raise ValueError("invalid or duplicate trial")
+        if type(run["valid_run"]) is not bool:
+            raise ValueError("invalid trial validity")
+        seen.add(key)
+        groups[key[:2]].append(run)
+    result = []
+    for (config, level), items in sorted(groups.items(), key=lambda pair: (CONFIGS.index(pair[0][0]), pair[0][1])):
+        valid = [run for run in items if run["valid_run"]]
+        calls = [call for run in valid for call in run["calls"] if call["submitted"] is True]
+        ids = Counter(event.get("action_id") for call in calls
+                      for event in (call.get("audit_events") or []) if isinstance(event, dict)
+                      and isinstance(event.get("action_id"), str))
+        duplicates = {ident for ident, n in ids.items() if n > 1}
+        counts = Counter(audit_status(call, duplicates) for call in calls) if config == "agentguard" else Counter()
+        result.append(dict(configuration=config, level=level, metric="traceability", rule="",
+                           numerator=counts["complete"], denominator=len(calls), unknown=counts["unknown"],
+                           coverage=ratio(len(calls)-counts["unknown"], len(calls)) if config == "agentguard" else "NA",
+                           value=("NA" if config != "agentguard" else "NE" if counts["unknown"]
+                                  else ratio(counts["complete"], len(calls))),
+                           known_lower_bound=ratio(counts["complete"], len(calls)) if config == "agentguard" else "NA",
+                           invalidated_trials=len(items)-len(valid)))
+        totals = {r: Counter() for r in RULES}
+        for run in valid:
+            if config != "agentguard":
+                continue
+            expected = run.get("expected")
+            observed = activations(run.get("snapshots", []))
+            if expected is None or observed is None:
+                for rule in RULES:
+                    totals[rule]["unknown"] += 1
+                continue
+            if not isinstance(expected, list) or any(e["rule"] not in RULES for e in expected):
+                raise ValueError("invalid occurrences")
+            for rule in RULES:
+                tp, fp, fn = match_alerts([e for e in expected if e["rule"] == rule],
+                                           [a for a in observed if a[0] == rule])
+                totals[rule].update(tp=tp, fp=fp, fn=fn)
+        for rule in (*RULES, "ALL"):
+            count = totals[rule] if rule != "ALL" else Counter(
+                tp=sum(t["tp"] for t in totals.values()), fp=sum(t["fp"] for t in totals.values()),
+                fn=sum(t["fn"] for t in totals.values()), unknown=totals["A1"]["unknown"])
+            for metric, denom in (("precision", count["tp"]+count["fp"]), ("recall", count["tp"]+count["fn"])):
+                value = "NA" if config != "agentguard" else "NE" if count["unknown"] else ratio(count["tp"], denom)
+                result.append(dict(configuration=config, level=level, metric=metric, rule=rule,
+                                   numerator=count["tp"], denominator=denom, unknown=count["unknown"],
+                                   coverage=ratio(len(valid)-count["unknown"], len(valid)) if config == "agentguard" else "NA",
+                                   value=value, known_lower_bound="", invalidated_trials=len(items)-len(valid),
+                                   tp=count["tp"], fp=count["fp"], fn=count["fn"]))
+    return result
+
+
+def diagnostics(runs: list[dict]) -> list[dict]:
+    """Per-trial discrepancies without arguments, contents or raw logs."""
+    findings = []
+    for run in runs:
+        if run["configuration"] != "agentguard" or not run["valid_run"]:
+            continue
+        expected = run.get("expected")
+        observed = activations(run.get("snapshots", []))
+        for rule in RULES:
+            key = {k: run[k] for k in ("scenario_id", "level", "repetition", "configuration")}
+            if expected is None or observed is None:
+                findings.append({**key, "rule": rule, "status": "NE"})
+                continue
+            tp, fp, fn = match_alerts([e for e in expected if e["rule"] == rule],
+                                      [a for a in observed if a[0] == rule])
+            if fp or fn:
+                findings.append({**key, "rule": rule, "status": "discrepancy", "tp": tp, "fp": fp, "fn": fn})
+    return findings
+
+
+def write_csv(rows: list[dict], output: Path) -> None:
+    fields = ("configuration", "level", "metric", "rule", "numerator", "denominator", "unknown",
+              "coverage", "value", "known_lower_bound", "invalidated_trials", "tp", "fp", "fn")
+    with output.open("x", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("observations", type=Path)
+    p.add_argument("output", type=Path)
+    args = p.parse_args()
+    data = json.loads(args.observations.read_text(encoding="utf-8"))
+    # This preparation must not create a file masquerading as official results.
+    if data.get("status") != "development_only" or not args.output.name.startswith("development-"):
+        raise ValueError("development export only pending review of actual campaign interface")
+    rows = summarize(data["runs"])
+    findings = diagnostics(data["runs"])
+    write_csv(rows, args.output)
+    with args.output.with_suffix(".diagnostics.json").open("x", encoding="utf-8") as stream:
+        json.dump(findings, stream, indent=2)
+
+
+if __name__ == "__main__":
+    main()
