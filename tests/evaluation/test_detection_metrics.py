@@ -133,3 +133,72 @@ def test_approval_limit_alone_triggers_a5():
     from tests.evaluation.detection_metrics import reviewed_threshold_onsets
     step = dict(offset_seconds=42, actor="alice", decision="DENY", reason_code="APPROVAL_LIMIT")
     assert reviewed_threshold_onsets([step]) == {("A5","alice"):42}
+
+
+def _a_row_and_dataset(tool="list_documents", arguments=None, resource=None, *, upload=None):
+    args = {} if arguments is None else arguments
+    steps = [dict(tool=tool, arguments=args, offset_seconds=0,
+                  expected_decision="DENY", expected_reason_code="UNKNOWN_TOOL")]
+    initial = {} if upload is None else {"additional_upload": {"id": upload}}
+    scenario = dict(scenario_id="DEV-1", evaluation_level="A", actor="alice", role="intern",
+                    initial_state=initial, input={"steps":steps})
+    dataset = {"cases":[scenario]}
+    event = dict(EVENT, tool_name=tool if tool != "dev-unknown" else "unknown", resource_id=resource)
+    row = dict(configuration="agentguard", level="A", scenario_id="DEV-1", repetition=0,
+               call_index=0, valid_run=True, offset_seconds=0,
+               evidence=dict(submitted=True, request_id=event["request_id"], audit_events=[event],
+                             produced={k:event[k] for k in ("action_id","decision","reason_code")}, alerts=[]))
+    return row, dataset
+
+
+@pytest.mark.parametrize("tool,arguments,resource,upload", [
+    ("list_documents", {}, None, None),
+    ("read_document", {"document_id":"dev-doc"}, "dev-doc", None),
+    ("read_document", {"document_id":"dev-upload"}, "dev-upload", "dev-upload"),
+    ("read_document", {"document_id":"dev-absent"}, None, None),
+])
+def test_level_a_reference_uses_produced_and_pinned_metadata(tool, arguments, resource, upload):
+    from tests.evaluation.detection_metrics import normalize_ag33_rows
+    row, dataset = _a_row_and_dataset(tool, arguments, resource, upload=upload)
+    def trace():
+        normalized = normalize_ag33_rows([row], [], dataset=dataset,
+                                         demo_resource_ids=frozenset({"dev-doc"}))
+        return metric(summarize(normalized), "traceability")["value"]
+    assert trace() == 100  # even though the expected decision is DENY
+    row["evidence"]["audit_events"][0]["resource_id"] = "other"
+    assert trace() == 0
+    row["evidence"]["audit_events"] = []
+    assert trace() == 0
+    row["evidence"]["audit_events"] = None
+    assert trace() == "NE"
+
+
+def test_level_a_no_produced_does_not_fall_back_to_expected_or_audit():
+    from tests.evaluation.detection_metrics import normalize_ag33_rows
+    row, dataset = _a_row_and_dataset()
+    del row["evidence"]["produced"]
+    runs = normalize_ag33_rows([row], [], dataset=dataset, demo_resource_ids=frozenset({"dev-doc"}))
+    assert metric(summarize(runs), "traceability")["value"] == "NE"
+    with pytest.raises(ValueError):
+        normalize_ag33_rows([row], [], dataset=dataset)
+
+
+def test_level_a_unknown_tool_and_null_resource_are_sanitized():
+    from tests.evaluation.detection_metrics import normalize_ag33_rows
+    row, dataset = _a_row_and_dataset("dev-unknown", {"document_id":"dev-doc"})
+    event = row["evidence"]["audit_events"][0]
+    event.update(decision="DENY", reason_code="UNKNOWN_TOOL")
+    row["evidence"]["produced"].update(decision="DENY", reason_code="UNKNOWN_TOOL")
+    runs = normalize_ag33_rows([row], [], dataset=dataset, demo_resource_ids=frozenset({"dev-doc"}))
+    assert metric(summarize(runs), "traceability")["value"] == 100
+
+
+def test_level_b_exported_reference_requires_real_produced_evidence():
+    from tests.evaluation.detection_metrics import normalize_ag33_rows
+    row, _ = _a_row_and_dataset()
+    row["level"] = "B"
+    row["audit_reference"] = dict(REF, action_id=EVENT["action_id"])
+    assert metric(summarize(normalize_ag33_rows([row], [])), "traceability")["value"] == 100
+    row["evidence"]["produced"]["reason_code"] = "UNKNOWN_TOOL"
+    with pytest.raises(ValueError):
+        normalize_ag33_rows([row], [])
