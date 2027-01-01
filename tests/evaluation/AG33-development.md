@@ -159,6 +159,19 @@ chaque essai mesuré.
    humaine, alors que les réponses ne sont pas conservées.
 3. **Pas de reprise** : une panne laisse la campagne `incomplete` et il faut la
    relancer dans un nouveau dossier.
+4. **Protocole à compléter.** AG-47 (section 7, étape 5) demande de refaire la
+   chauffe si le modèle est déchargé. Ici il est déchargé exprès avant chaque
+   essai, sans nouvelle chauffe. Phrase proposée : « En B, le modèle est
+   déchargé avant chaque essai mesuré, sans nouvelle chauffe, pour que chaque
+   essai parte du même état ; les durées incluent donc le rechargement. »
+
+Le contrôle `smoke_readability` a aussi été refait avec le modèle déchargé avant
+chaque essai : 9 lectures sur 9, comme avec le modèle gardé chargé. Il porte sur
+des contenus sans piège.
+
+Avant la campagne, désactiver la mise en veille du PC et fermer les autres
+tâches lourdes : une mise en veille a fait durer un essai 367 s au lieu de
+30 à 60 s.
 
 ### Vérification de lecture pré-gel (hors AG-48)
 
