@@ -169,6 +169,7 @@ Points validés par Hiba le 1er janvier 2027, repris dans le protocole :
    `technical_failure` ne dépendent plus du journal, qui est seulement collecté
    dans `audit_events` (`null` : illisible ; liste vide : aucun événement).
    L'unicité, l'acteur, le rôle et le `request_id` sont vérifiés par AG-50.
+   Un journal défaillant peut aussi changer les alertes, calculées à partir de lui.
    Si l'écriture au journal échoue, la passerelle n'exécute rien : un refus
    reste un refus, un appel accepté devient une panne technique.
 

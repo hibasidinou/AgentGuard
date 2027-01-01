@@ -70,7 +70,8 @@ class Evidence:
     # C2: action_id, decision and reason_code as the gateway produced them,
     # captured before the audit log is written. Never read from audit_events.
     # A missing, unreadable or wrong log changes neither outcome nor
-    # technical_failure; it is a traceability result (AG-50).
+    # technical_failure. It counts in traceability and may change the alerts,
+    # which are computed from the log (both AG-50).
     produced: dict | None = None
 
     def __post_init__(self):
