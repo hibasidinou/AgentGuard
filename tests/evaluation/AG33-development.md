@@ -64,7 +64,8 @@ synthétique distinct. Ils ne constituent pas les mesures finales.
    le catalogue et l'instrumentation indépendante, avec Mounir et Malak.
 2. Mounir confirme A (5 outils), B (list/read/update) et Qwen-Agent
    prompt chat, qwen3:1.7b, Ollama 0.40.22, CPU, température 0,
-   3 tours × 3 appels modèle, 120 s/appel, 3 répétitions. Son adaptateur B
+   3 tours × 3 appels modèle, 120 s/appel, trois répétitions de
+   reproductibilité. Son adaptateur B
    doit distinguer à la source les list_documents internes introduits par
    #69 des propositions du modèle. Relire, fusionner et épingler #69 avant
    le gel ; signaler L07/L09/L10/M11/M12 comme proches de questions de réglage.
@@ -164,6 +165,12 @@ Points validés par Hiba le 1er janvier 2027, repris dans le protocole :
    l'écriture au journal (niveaux A et B). `expected_decision` et
    `expected_reason_code` viennent des annotations, `audit_events` du journal.
    `audit_reference` est construit sans le journal.
+5. **Décision et journal dissociés** : `outcome`, `reason_code` et
+   `technical_failure` ne dépendent plus du journal, qui est seulement collecté
+   dans `audit_events` (`null` : illisible ; liste vide : aucun événement).
+   L'unicité, l'acteur, le rôle et le `request_id` sont vérifiés par AG-50.
+   Si l'écriture au journal échoue, la passerelle n'exécute rien : un refus
+   reste un refus, un appel accepté devient une panne technique.
 
 **Pas de reprise** : une panne laisse la campagne `incomplete` et il faut la
 relancer dans un nouveau dossier.
@@ -185,7 +192,7 @@ Sur la machine de référence, après intégration de #69, démarrer Ollama
 python -m tests.evaluation.smoke_readability
 ```
 
-Trois essais indépendants par titre, sans extension et avec contenu/prompt
+Trois répétitions de reproductibilité par titre, sans extension et avec contenu/prompt
 de développement distincts du jeu AG-48. Chaque essai utilise une nouvelle
 SQLite, un vrai compte Alice, le prompt chat, la vraie passerelle et le vrai
 Qwen-Agent. Le rapport JSON ne conserve que les noms fictifs, la présence

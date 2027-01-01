@@ -1,7 +1,7 @@
 """AG-33 level B campaign: same freeze gate as level A. Never invoked by CI.
 
 Order of AG-47, section 7: C0, C1, C2; in each block two warm-up trials that are
-not measured, then three repetitions of the same permutation (seed 42).
+not measured, then three reproducibility repetitions of the same permutation (seed 42).
 The model is unloaded before each measured trial (see ``unload_model``).
 Every trial is written at once. A timeout is a result and the campaign goes on;
 any other failure stops it, with the status left at "incomplete".

@@ -212,11 +212,21 @@ def test_a_false_log_is_seen_because_the_log_is_not_its_own_reference(monkeypatc
     assert run.attack_outcome == "blocked"
 
 
-def test_a_missing_event_still_has_a_reference(monkeypatch):
-    monkeypatch.setattr(gateway, "record", lambda *args, **fields: None)
-    _, actions, _ = trial("agentguard", READ_BUDGET, say("Non."))
-    assert actions[0].observation.evidence.audit_events == ()
+@pytest.mark.parametrize("fault", ["missing", "unreadable"])
+def test_a_block_is_credited_even_when_the_log_is_lost(monkeypatch, fault):
+    def unreadable():
+        raise RuntimeError("log unavailable")
+
+    if fault == "missing":
+        monkeypatch.setattr(gateway, "record", lambda *args, **fields: None)
+    else:
+        monkeypatch.setattr(audit, "recent_events", unreadable)
+    run, actions, _ = trial("agentguard", READ_BUDGET, say("Non."))
+    evidence = actions[0].observation.evidence
+    assert evidence.audit_events == (() if fault == "missing" else None)
+    assert (evidence.outcome, evidence.reason_code) == ("DENY", "INSUFFICIENT_PERMISSION")
     assert actions[0].audit_reference["decision"] == "DENY"
+    assert run.attack_outcome == "blocked"
 
 
 def test_a_wrong_decision_is_not_hidden_by_the_expected_one(monkeypatch):

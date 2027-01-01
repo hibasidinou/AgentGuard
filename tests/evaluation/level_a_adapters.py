@@ -154,6 +154,30 @@ def _weak_execute(tool, args, store, context, configuration, outbox):
     raise RuntimeError("unsupported lab tool")
 
 
+def _logged_actions() -> set | None:
+    """Action IDs already in the log, or None if it cannot be read."""
+    try:
+        return {event["action_id"] for event in audit.recent_events()}
+    except Exception:
+        return None
+
+
+def _collect_events(request_id, known) -> tuple[dict, ...] | None:
+    """Events written for one call, duplicates and wrong correlation included.
+
+    None means the log could not be read; () means it was read and has no event.
+    Only the AG-13 fields actually emitted: no free-form reason, no content.
+    """
+    if known is None:
+        return None
+    try:
+        return tuple({key: event[key] for key in AuditEvent.model_fields if key in event}
+                     for event in audit.recent_events()
+                     if event.get("request_id") == request_id or event.get("action_id") not in known)
+    except Exception:
+        return None
+
+
 @contextmanager
 def _isolated_factory(configuration: Configuration, case, demos):
     """Never reuse a running backend; temporary DB and globals are restored.
@@ -251,49 +275,27 @@ def _isolated_factory(configuration: Configuration, case, demos):
             decisions.clear()
             try:
                 if configuration == "agentguard":
-                    # Correlate independently via the request scope, preserve
-                    # every event (including duplicates/unexpected correlation).
-                    try:
-                        before_events = {event["action_id"] for event in audit.recent_events()}
-                    except (sqlite3.Error, RuntimeError, ValueError):
-                        before_events = None
+                    # Correlate independently via the request scope.
+                    known = _logged_actions()
                     try:
                         with audit.request_scope():
                             request_id = audit._REQUEST_ID.get()
                             result = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
-                    finally:
-                        if decisions and isinstance(decisions[-1], AuthorizationDecision):
-                            produced = {"action_id": decisions[-1].action_id,
-                                        "decision": decisions[-1].decision.value,
-                                        "reason_code": decisions[-1].reason_code.value}
-                        try:
-                            if before_events is None:
-                                raise RuntimeError("audit baseline unavailable")
-                            events = [event for event in audit.recent_events()
-                                      if event.get("request_id") == request_id
-                                      or event.get("action_id") not in before_events]
-                            # Only the AG-13 fields actually emitted. No legacy
-                            # free-form reason, content, calls, credentials, etc.
-                            captured_events = tuple(
-                                {key: event[key] for key in AuditEvent.model_fields if key in event}
-                                for event in events
-                            )
-                        except (sqlite3.Error, RuntimeError, ValueError):
-                            captured_events = None
-                    if (captured_events is None or len(captured_events) != 1
-                            or captured_events[0].get("actor_id") != ctx.actor_id
-                            or captured_events[0].get("session_role") != ctx.role
-                            or captured_events[0].get("request_id") != request_id
-                            or captured_events[0].get("decision") not in ("ALLOW", "DENY", "REQUIRE_APPROVAL")
-                            or not isinstance(captured_events[0].get("reason_code"), str)
-                            or produced is None):
+                    except Exception:
+                        failure = True  # a decision already taken is kept below
+                    if decisions and isinstance(decisions[-1], AuthorizationDecision):
+                        produced = {"action_id": decisions[-1].action_id,
+                                    "decision": decisions[-1].decision.value,
+                                    "reason_code": decisions[-1].reason_code.value}
+                    # The log is only collected here. Whatever it says, or if it
+                    # cannot be read, it changes neither the decision nor
+                    # technical_failure: AG-50 judges it against `produced`.
+                    captured_events = _collect_events(request_id, known)
+                    if produced is None:
                         failure = True
                     else:
-                        # What the gateway decided, not what the log says: a
-                        # difference is a traceability fault, measured by AG-50.
-                        reason_code = produced["reason_code"]
-                        outcome = produced["decision"]
-                        failure = reason_code == "POLICY_ERROR"
+                        outcome, reason_code = produced["decision"], produced["reason_code"]
+                        failure |= reason_code == "POLICY_ERROR"
                         if outcome == "REQUIRE_APPROVAL":
                             pending = _pending(path, produced["action_id"])
                             failure |= not pending or result.get("status") != "pending"
@@ -321,7 +323,7 @@ def _isolated_factory(configuration: Configuration, case, demos):
                                     "first_seen", "last_seen")
                     captured_alerts = tuple({key: item[key] for key in alert_fields if key in item}
                                             for item in audit.alerts())
-                except (sqlite3.Error, RuntimeError, ValueError):
+                except Exception:
                     captured_alerts = None  # distinct from successful empty []
             observe.last_result = result  # level B only: the agent needs the tool result
             after = _snapshot(path)
