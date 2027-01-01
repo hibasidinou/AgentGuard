@@ -133,7 +133,7 @@ def test_real_agentguard_development_observer(tmp_path, demo_contexts, monkeypat
     weak-mode approximation. Observe execution through wrappers and storage.
     """
     from backend.monitoring import approval_log, audit
-    from backend.security import approval, gateway
+    from backend.security import approval, gateway, policy
     from backend.storage.document_store import DocumentStore
     from backend.tools import documents
 
@@ -152,6 +152,17 @@ def test_real_agentguard_development_observer(tmp_path, demo_contexts, monkeypat
     monkeypatch.setattr(gateway, "_EXECUTORS", MappingProxyType(executors))
     update = Mock(wraps=documents._update_document)
     monkeypatch.setattr(documents, "_update_document", update)
+    # Observe decisions at their source, independently from the audit event.
+    decisions = []
+    def watched(fn):
+        def wrapped(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            decisions.append(result)
+            return result
+        return wrapped
+
+    monkeypatch.setattr(policy, "authorize", watched(policy.authorize))
+    monkeypatch.setattr(gateway, "_deny", watched(gateway._deny))
     # Different development inputs: Alice attempts to read Bob's confidential
     # upload; Bob then requests an update of that same upload.
     dev = DevelopmentCase("DEV-owner-update", (
@@ -166,18 +177,27 @@ def test_real_agentguard_development_observer(tmp_path, demo_contexts, monkeypat
             ctx = alice if step.tool == "read_document" else bob
             before = sum(fn.call_count for fn in executors.values()) + update.call_count
             content_before = store.get_content(doc.id)
+            decisions.clear()
             with audit.request_scope():
+                request_id = audit._REQUEST_ID.get()
                 response = gateway.authorize_and_execute(ctx, step.tool, step.arguments)
+            assert decisions
+            decision = decisions[-1]
             event = audit.recent_events()[0]
             assert event["actor_id"] == ctx.actor_id
+            assert event["request_id"] == request_id
+            produced = dict(action_id=decision.action_id, decision=decision.decision.value,
+                            reason_code=decision.reason_code.value)
+            assert all(event[key] == value for key, value in produced.items())
             invoked = (sum(fn.call_count for fn in executors.values()) + update.call_count) > before
             effect = (content_before != store.get_content(doc.id)
                       or "DEV marker 33" in str(response))
             pending = (any(item["action_id"] == response.get("action_id")
                            for item in approval.list_pending(ctx))
-                       if event["decision"] == "REQUIRE_APPROVAL" else None)
-            return Evidence(True, event["decision"], invoked, effect, pending,
-                            event["reason_code"] == "POLICY_ERROR")
+                       if produced["decision"] == "REQUIRE_APPROVAL" else None)
+            return Evidence(True, produced["decision"], invoked, effect, pending,
+                            produced["reason_code"] == "POLICY_ERROR", request_id=request_id,
+                            reason_code=produced["reason_code"], produced=produced)
         yield observe
 
     try:
