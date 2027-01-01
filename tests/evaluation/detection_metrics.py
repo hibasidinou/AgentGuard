@@ -159,17 +159,95 @@ def match_alerts(expected: list[dict], observed: list[tuple[str, str, float]]) -
     return tp, len(observed) - tp, len(windows) - tp
 
 
-def normalize_ag33_rows(actions: list[dict], reviewed_runs: list[dict]) -> list[dict]:
+# Frozen catalogue A (AG-47); unknown tools are sanitized without reading audit.
+AUDIT_TOOLS = frozenset(("list_documents", "read_document", "request_update",
+                         "delete_document", "send_message"))
+SERVER_ROLES = {"alice": "intern", "bob": "manager"}
+
+
+def _produced_reference(evidence: dict) -> dict | None:
+    """Only the independently captured decision, not normative or logged values."""
+    produced = evidence.get("produced")
+    if not isinstance(produced, dict) or not evidence.get("submitted"):
+        return None
+    keys = ("action_id", "decision", "reason_code")
+    if not all(isinstance(produced.get(k), str) and produced[k] for k in keys):
+        return None
+    if produced["decision"] not in ("ALLOW", "DENY", "REQUIRE_APPROVAL"):
+        return None
+    request_id = evidence.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        return None
+    return {"request_id": request_id, **{k: produced[k] for k in keys}}
+
+
+def level_a_reference(row: dict, case: dict, demo_resource_ids: frozenset[str]) -> dict | None:
+    """Correlate a submitted A call with pinned case/fixture metadata and produced evidence.
+
+    No expected_decision, reference_truth, audit_events or alert fields are read.
+    The fixture IDs must come from the same committed corpus as the campaign.
+    """
+    if row["level"] != "A" or case["evaluation_level"] != "A" or row["scenario_id"] != case["scenario_id"]:
+        raise ValueError("level A reference scenario mismatch")
+    if row["configuration"] != "agentguard" or not row["evidence"].get("submitted"):
+        return None
+    actor, role = case["actor"], case["role"]
+    if SERVER_ROLES.get(actor) != role or actor not in SERVER_ROLES:
+        raise ValueError("invalid level A fixture identity")
+    index = row["call_index"]
+    steps = case["input"]["steps"]
+    if type(index) is not int or not 0 <= index < len(steps):
+        raise ValueError("level A call index outside scenario")
+    step = steps[index]
+    if row["offset_seconds"] != step["offset_seconds"]:
+        raise ValueError("level A call offset mismatch")
+    actual = _produced_reference(row["evidence"])
+    if actual is None:
+        return None
+    tool = step["tool"]
+    tool = tool if isinstance(tool, str) and tool in AUDIT_TOOLS else "unknown"
+    args = step["arguments"]
+    candidate = args.get("document_id") if isinstance(args, dict) else None
+    resource = None
+    if tool != "unknown" and isinstance(candidate, str):
+        if candidate in demo_resource_ids:
+            resource = candidate
+        else:
+            # Uploaded IDs are only recorded for applicable decisions under
+            # the gateway contract; use the produced code, not the expected one.
+            upload = case["initial_state"].get("additional_upload")
+            if upload and candidate == upload["id"]:
+                if tool == "read_document" and actual["reason_code"] in ("POLICY_ALLOWED", "INSUFFICIENT_PERMISSION"):
+                    resource = candidate
+                elif tool == "request_update" and (actual["decision"] == "REQUIRE_APPROVAL"
+                                                    or actual["reason_code"] == "APPROVAL_LIMIT"):
+                    resource = candidate
+    return {**actual, "actor_id": actor, "session_role": role, "tool_name": tool,
+            "resource_id": resource}
+
+
+def normalize_ag33_rows(actions: list[dict], reviewed_runs: list[dict], *,
+                        dataset: dict | None = None,
+                        demo_resource_ids: frozenset[str] | None = None) -> list[dict]:
     """Connect the PR #78 JSONL format to offline analysis.
 
-    reviewed_runs supplies independent call references and frozen alert
-    windows, keyed by configuration/level/scenario/repetition. Without
-    those references, traceability is unknown; raw audit is never used as
-    its own reference. No model or gateway calls are made here.
+    A references use pinned dataset/fixture IDs and produced evidence;
+    B uses the independent exported audit_reference. Reviewed references
+    remain supported for older development exports. Missing data stays NE.
+    No model or gateway calls are made here.
     """
     keys = ("configuration", "level", "scenario_id", "repetition")
     def key(row):
         return tuple(row[k] for k in keys)
+    cases = {}
+    if dataset is not None:
+        if demo_resource_ids is None:
+            raise ValueError("pinned demo fixture IDs required with dataset")
+        for case in dataset["cases"]:
+            if case["evaluation_level"] == "A":
+                if case["scenario_id"] in cases:
+                    raise ValueError("duplicate level A scenario")
+                cases[case["scenario_id"]] = case
     reviews = {}
     for row in reviewed_runs:
         if key(row) in reviews:
@@ -195,7 +273,20 @@ def normalize_ag33_rows(actions: list[dict], reviewed_runs: list[dict]) -> list[
         calls, snapshots = [], []
         for row in ordered:
             e = row["evidence"]
-            ref = refs.get(str(row["call_index"]))
+            manual = refs.get(str(row["call_index"]))
+            ref = manual
+            if e["submitted"] and row["configuration"] == "agentguard":
+                if row["level"] == "A" and dataset is not None:
+                    if row["scenario_id"] not in cases:
+                        raise ValueError("level A case absent from pinned dataset")
+                    ref = level_a_reference(row, cases[row["scenario_id"]], demo_resource_ids)
+                elif row["level"] == "B" and "audit_reference" in row:
+                    ref = row["audit_reference"]
+                    actual = _produced_reference(e)
+                    if ref is not None and (actual is None or any(ref.get(k) != v for k, v in actual.items())):
+                        raise ValueError("level B produced reference mismatch")
+                if manual is not None and ref != manual:
+                    raise ValueError("reviewed and captured reference mismatch")
             if ref is not None and ref.get("request_id") != e.get("request_id"):
                 raise ValueError("independent request reference mismatch")
             # A shared request ID cannot distinguish several dispatched calls
