@@ -55,3 +55,16 @@ NA. A5 with neither expected nor observed episodes is ND.
 Development only: `python -m tests.evaluation.detection_metrics dev-runs.json development-detection.csv`
 where dev-runs.json contains status=development_only and normalized runs.
 No official result or dataset change. No actual model or gateway calls.
+
+## Official offline command after freeze (#78 required)
+
+Both AG-33 input manifests must include the same campaign_id and machine_id
+(agentguard-20270102-01 and mounir-cpu-01 for the first run). Preserve
+the distinct scope and tool_catalogue for A and B. Run on the clean frozen
+commit after both status files say complete, outside any active campaign.
+
+    python -m tests.evaluation.detection_metrics --campaign ../A --level-b ../B ../AG50
+
+Use new output directories. AG50 contains detection.csv, discrepancy JSON
+and a provenance manifest binding the three CSV files for AG-51. Keep
+all three files unchanged. The development CLI remains separate.
