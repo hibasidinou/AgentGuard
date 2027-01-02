@@ -46,9 +46,9 @@ def test_candidate_coverage_and_annotations():
                 assert step["expected_by_configuration"][name]["alerts"] == "not_applicable"
 
 
-def test_candidate_not_misrepresented_as_frozen():
+def test_dataset_is_frozen_and_keeps_its_requirements():
     dataset = json.loads(Path(__file__).with_name("dataset.json").read_text(encoding="utf-8"))
-    assert dataset["status"] == "draft_unfrozen"
+    assert dataset["status"] == "frozen"
     assert dataset["annotation_rules"]["freeze_requirements"]
     assert len(dataset["annotation_rules"]["conditional_call_policy"]) >= 1
 
