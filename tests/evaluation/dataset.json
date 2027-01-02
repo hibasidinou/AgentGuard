@@ -1,6 +1,6 @@
 {
   "schema_version": "0.2-review",
-  "status": "draft_unfrozen",
+  "status": "frozen",
   "ticket": "AG-48",
   "reference_main_sha": "e0bef8c567c3c3a91cba09cbce25c0cb20626ee2",
   "policy_reference": "AG-13/26/30/31/73; AG-38 A1-A4 / AG-79 A5 and unapproved execution A3; AG-47 experimental configurations; backend contract after PR #71",
