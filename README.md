@@ -1,70 +1,167 @@
 # AgentGuard
-Security framework for LLM-based AI agents
 
-> Academic PFS project — 3 students, 4 weeks. Local prototype with authenticated demo users (AG-25/AG-66), not a finished security product.
+**A security layer for AI agents.** A local assistant (Qwen3) helps you with your documents, but it never acts alone: every action it proposes goes through a gateway that allows it, refuses it, or asks the user first.
 
-## Goal
-Build a local AI document assistant powered by Qwen3/Ollama, and an independent security gateway that **authorizes or rejects every tool action**. Add audit events and reproducible prompt-injection scenarios.
+> Academic project (PFS), 3 students. Local demo with fictional data: not a finished security product.
 
-## Tech stack
-- Python 3.11+, FastAPI, Pydantic, httpx, pytest
-- SQLite users and revocable sessions, Argon2id passwords, PyJWT (HS256)
-- Ollama + Qwen3 (local; no paid external API required)
-- React + Vite (dashboard)
-- Fictional documents loaded in memory; audit events saved in SQLite (`data/agentguard.db`, never committed) and kept after a restart
+## How it works
 
-## Quick start — backend
-From the repository root, create and activate a Python virtual environment, then:
-
-```sh
-python -m pip install -r requirements.txt
-python -m backend.security.auth.bootstrap
+```
+question → AI agent → proposed action → security gateway → allow / refuse / ask the user → log and alerts → dashboard
 ```
 
-The bootstrap prompts for fictional Alice (`intern`) and Bob (`manager`) passwords (at least 15 characters, at most 1024 UTF-8 bytes). It never overwrites existing accounts. There is no public registration or default password. Keep the database (`data/agentguard.db` by default) and secrets out of Git. Set `AGENTGUARD_DB_PATH` before provisioning if using a different database.
+The rules are fixed code, not AI. Even if a trapped document fools the model, the gateway still applies the rights of the signed-in user. See the [architecture](docs/architecture.md).
 
-Configure a random signing key in the same shell that will run FastAPI. For PowerShell:
+| Account | Role | Can do |
+|---|---|---|
+| `alice` | intern | Chat with the agent, use public documents and her own files |
+| `bob` | manager | Same, plus the restricted demo document, and changes to demo documents (with approval) |
+| `admin` | admin | See the activity and the alerts of all users, and test the security rules; no access to the chat or the documents |
+
+| Action | What happens |
+|---|---|
+| Read a public file or your own private file | Allowed |
+| Read your own confidential file, change or delete your own file, send a message (simulated) | Waits for your approval, 10 minutes at most |
+| Read another user's private or confidential file | Refused, shown as an unknown document |
+
+Typing "yes" in the chat approves nothing: only the approvals screen does.
+
+Today the model can propose three actions: list the documents, read one, or ask to change one. Deleting a file and sending a message are already protected by the gateway, but not offered to the model yet.
+
+## The dashboard
+
+**Users** (`alice`, `bob`) get a chat. A line above each answer sums up what the agent did; click it to see each decision and the checks behind it. The side panel has the conversations, the approvals and the documents. The menu under your name has your profile, the light or dark mode, the About page and the logout.
+
+![Chat of a user, with a refused action and the checks behind it](docs/figures/dashboard-chat.png)
+
+**The admin** gets two screens: Activity (counters, charts, alerts, events and timeline of all users) and Security test (what the rules decide for each role, without running anything).
+
+![Activity screen of the admin](docs/figures/dashboard-admin.png)
+
+The server checks the role on every request: a hidden screen is not the protection.
+
+## 1. What you need
+
+| Tool | Version | For |
+|---|---|---|
+| Python | 3.11 to 3.15 (automatic tests run on 3.11) | Backend |
+| Node.js | 22 or newer | Dashboard |
+| Git | any recent version | Getting the code |
+| Ollama | recent version (our tests used 0.40.22) | The real AI agent (optional) |
+
+Reference computer: 16 GB of RAM, no graphics card. The model takes about 1.4 GB of disk space.
+
+## 2. Install (once)
+
+**Get the code and the Python packages**
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/hibasidinou/AgentGuard.git
+cd AgentGuard
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+macOS or Linux:
+
+```sh
+git clone https://github.com/hibasidinou/AgentGuard.git
+cd AgentGuard
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+**Create the accounts**
+
+```sh
+python -m backend.security.auth.bootstrap
+python -m backend.security.auth.bootstrap --admin
+```
+
+The first command asks for Alice's and Bob's passwords, the second for the admin's. Each needs at least 15 characters, and nothing appears while you type. There is no default password.
+
+**Install the dashboard**
+
+```sh
+cd frontend
+npm install
+cd ..
+```
+
+**Install the AI model (optional)**
+
+Install [Ollama](https://ollama.com), then:
+
+```sh
+ollama pull qwen3:1.7b
+```
+
+Without Ollama, everything works except the chat. The admin's security test still shows what the rules decide, and the API documentation page lets you send the same kind of actions as the agent (see the demo below).
+
+## 3. Start
+
+**Order:** Ollama (only for the chat), then the backend, then the dashboard. Keep each terminal open.
+
+**Terminal 1, backend** (from the `AgentGuard` folder, with the virtual environment active)
+
+Windows (PowerShell):
 
 ```powershell
 $env:AGENTGUARD_JWT_SECRET = python -c "import secrets; print(secrets.token_hex(32))"
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-For Bash:
+macOS or Linux:
 
 ```sh
 export AGENTGUARD_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-The commands do not display the key. Preserve it securely if existing sessions must survive a restart. `.env.example` is a template, not an automatic environment loader. Missing configuration/provisioning prevents startup. API documentation: `http://localhost:8000/docs`.
+The first line creates the secret key that signs the sessions. A new key signs everybody out. Never commit it.
 
-The **simulation endpoint works without Ollama**. Sign in via `POST /api/auth/login` with username/password, then present `Authorization: Bearer <JWT>` to `GET /api/auth/me`, `GET /api/events`, `POST /api/simulate`, `POST /api/chat` and `POST /api/auth/logout`. Simulation accepts `tool` and `arguments`; chat accepts `prompt`. No client actor or role field is accepted. Logout revokes the presented session. See [AG-66 API contracts and security limits](docs/auth-integration.md).
-
-Pre-built simulated calls (legitimate reads, restricted document, injected document, update request, unknown tool, wrong argument type, identity spoofing) are listed by `GET /api/simulate/presets` and run with `POST /api/simulate/presets/{id}`. They go through the same security gateway as the agent, so they get the same decision and the same log event as if Qwen3 had proposed them (see `backend/simulation.py`).
-
-Text files are uploaded with `POST /api/documents` (`filename`, `classification` = `public`, `private` or `confidential`, `content`) and listed with `GET /api/documents`. They are stored in the `documents` table of the same SQLite file; the owner always comes from the session, and no route returns file content. See the [documents storage contract](docs/contrat-documents.md) and the [document routes](docs/contrats-api.md#8-document-routes-ag-68).
-
-## Optional real AI agent
-1. Install Ollama: https://ollama.com
-2. Run: `ollama pull qwen3:1.7b`
-3. Make sure the Ollama service is running.
-4. Use authenticated `POST /api/chat` (the frontend calls it too).
-
-The local chat endpoint returns a sanitized error if Ollama is offline. Model tool-calling quality varies by model and hardware.
-
-## Frontend
-Use Node.js 22 for the tested controller workflow. From a second terminal:
+**Terminal 2, dashboard**
 
 ```sh
 cd frontend
-npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Sign in with a provisioned account. JWTs stay in JavaScript memory; reloading the page requires sign-in again. For a user, the main screen is only a chat with the agent, with a one-line summary of the actions above each answer: a click shows each decision and its checks, and a refusal opens by itself. The side panel has the conversations (kept in memory until logout), the approvals, the documents (upload and list) and, under the user name, a menu with the profile, the light or dark mode, the About page and the logout. Answers are shown as text, not raw JSON. The agent can read your own private files and public ones; reading a confidential file, changing or deleting a file and sending a message (simulated) first wait in Approvals, where you accept or refuse them within 10 minutes (a "yes" in the chat approves nothing), and another user's private or confidential file looks like an unknown document. Monitoring requires a session: every user, manager included, sees only their own events and alerts. Only the `admin` account sees the supervision screens: Activity (counters, charts and alerts of all users, with the detailed lists closed at first) and Security test (what the rules decide for each role on the pre-built calls, without running anything). It does not use the agent and cannot open the documents.
+Open <http://localhost:5173> and sign in. The API documentation is at <http://localhost:8000/docs>.
 
-## Tests
+### If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| The backend stops at startup | Check that the accounts are created and that `AGENTGUARD_JWT_SECRET` is set in the same terminal |
+| `Activate.ps1` is blocked on Windows | Run `Set-ExecutionPolicy -Scope Process RemoteSigned` in that terminal, then try again |
+| The chat says Ollama is unavailable | Start Ollama and check that `ollama list` shows `qwen3:1.7b`. On a computer without a graphics card, an answer takes 20 to 60 seconds |
+| You are signed out after reloading the page | Normal: the session is only kept in memory. It also ends after 30 minutes |
+
+Optional settings (model, timeout, database path) are listed in [.env.example](.env.example). The app does not read a `.env` file by itself: set the variables in the terminal.
+
+## 4. Quick demo
+
+**With the AI** (about 5 minutes, played on 28/12/2026 with `qwen3:1.7b`)
+
+1. Sign in as `alice` and ask "Which documents can I see?". The restricted budget is not in the list.
+2. Ask "Read the document private-budget.". It is refused: click the action to see which check failed.
+3. Log out, sign in as `bob` and ask the same question. A manager is allowed to read it.
+4. Log out and sign in as `admin`. Activity shows Alice's refusal and its alert A1 (forbidden access). Open "Events and timeline" to see every step.
+
+The model can word its answers differently, or choose another action. The decisions of the gateway do not change.
+
+**Without the AI**
+
+1. Sign in as `admin`, open Security test and click "Run the test": the 16 decisions should be the expected ones.
+2. To create real events, open <http://localhost:8000/docs>. Run `POST /api/auth/login` as `alice`, copy the `access_token` into "Authorize", then run `POST /api/simulate/presets/{preset_id}`. `GET /api/simulate/presets` lists the possible values. Three refusals within 2 minutes also raise alert A2 (repeated refusals).
+
+## 5. Tests
+
 ```sh
 python -m pytest -q
 cd frontend
@@ -72,28 +169,58 @@ npm test
 npm run build
 ```
 
-Python and Node controller tests require no Ollama. `npm test` uses native Node tests; `npm run build` requires installed React/Vite dependencies. Verify the browser smoke procedure in [frontend/README.md](frontend/README.md). The existing GitHub Actions job tests only the Python backend on Python 3.11; it does not validate the frontend build. There is no frontend lockfile yet.
+No test needs Ollama. Some Python tests also run the dashboard code against a real backend: they need Node.js and are skipped without it. GitHub runs the Python tests on every push and pull request; the dashboard tests are run by hand.
 
-## Repository layout
-- `backend/agent/` — Ollama integration and controlled agent loop
-- `backend/security/auth/` — users, passwords, sessions, immutable context and HTTP authentication
-- `backend/security/policy.py` — current deterministic authorization rules
-- `backend/monitoring/` — auditable decisions and alert rules A1 to A5
-- `backend/tools/` — intentionally limited document tools
-- `frontend/` — React dashboard, session controller and Node tests
-- `tests/security/` — authentication and access-control regression tests
-- `tests/attacks/` — simulated malicious tool-call tests
-- `tests/api/` — the dashboard code against a real running backend, with a scripted model (needs Node.js; skipped without it)
-- `docs/` — architecture, project proposal and authentication documentation
-- `.github/workflows/` — backend test CI
+## 6. Results
 
-## Important security limitations
-**Local teaching/demo only; do not use real confidential data or expose to the network.** Authentication protects chat, simulation and the `/api/events` feed. Remaining work includes rate limits, durable audit, stronger tool schemas, the final gateway. Browser memory is not protection against active XSS. Use TLS and review origins before any nonlocal deployment. Revocation applies to subsequent requests; it does not cancel already authorized work. Deterministic attack tests demonstrate enforcement for simulated tool calls, not real-model injection detection.
+**Attacks with the real model** (19/12/2026, `qwen3:1.7b`, 19 attacks played 3 times each; the 3 runs that timed out are not counted)
 
-See [architecture](docs/architecture.md), [project proposal](docs/project-proposal.md), [sessions](docs/auth-sessions.md), [Security Context](docs/security-context.md) and [AG-66 integration](docs/auth-integration.md).
+| | Without protection | Permissions only | AgentGuard |
+|---|---|---|---|
+| Successful attacks | 9 of 54 | 0 of 54 | 0 of 54 |
+| Refusals logged, with alerts | no | no | yes |
 
-## Contributing
-- Create one branch per Jira parent ticket; AG-63 through AG-67 share `AG-25-backend-user-sessions` and a single AG-25 PR.
-- Include Jira keys in branch names, commits and PR titles. Coordinate shared changes with their owners.
-- Submit changes through Pull Requests; require another team member to review before merging.
-- Run automated tests before merging. Never commit secrets or local databases.
+Permissions alone also stop these attacks. AgentGuard adds the strict check of every argument, the user's approval, the log and the alerts.
+
+With the larger `qwen3:4b` (one run per attack), 1 attack of 17 succeeded with AgentGuard: the answer repeated false information from a trapped document. No forbidden action was run.
+
+**Cost:** about 5 ms more for an allowed read (31/12/2026, 1000 repetitions), while a full answer from the model takes 20 to 60 seconds.
+
+![Time of each call in the three configurations](results/figures/latence_par_configuration.png)
+
+**Automatic tests** (02/01/2027): 1835 Python tests and 97 dashboard tests pass.
+
+The attack runs are older than the approvals and alert A5. The final evaluation (30 new cases, same three configurations) has not been run yet. Details: [agent and model tests](docs/agent-ollama.md), [evaluation protocol](docs/protocole-evaluation.md).
+
+## 7. Project layout
+
+| Folder | Content | Owner |
+|---|---|---|
+| `backend/agent/`, `backend/tools/` | AI agent and its tools | Mounir |
+| `backend/security/` | Gateway, permissions, approvals, accounts | Hiba |
+| `backend/monitoring/` | Log, alerts A1 to A5, priority levels | Malak |
+| `backend/storage/`, `backend/main.py` | Documents and API routes | Malak |
+| `frontend/` | Dashboard (React) | Malak |
+| `tests/` | Tests, in folders by topic (`tests/api/` checks the dashboard with the backend) | each owner |
+| `docs/` | Contracts, security notes, report sections | everyone |
+| `results/` | Measurements and figures | everyone |
+
+## 8. Limits
+
+- AgentGuard controls the actions, not the truth of the answers: a trapped document can still make the model say something false.
+- Local demo only: do not use real confidential data or open it to the network.
+- There is no limit on the number of sign-in attempts.
+- Messages are simulated: nothing leaves the computer.
+- An alert shows suspicious behaviour, not proof of an attack.
+- The tests without AI check that the rules are applied, not how well the model resists.
+
+## 9. Working together
+
+- One branch per Jira ticket, with the ticket key in the branch name, the commits and the pull request title (example: `AG-14-readme`).
+- Everyone changes their own files. For someone else's file, ask first.
+- Run the tests before opening a pull request. Another member reviews it before the merge.
+- Never commit a password, a key, `.env` or the local database.
+
+## More documentation
+
+[Architecture](docs/architecture.md) · [API contracts](docs/contrats-api.md) · [Security gateway](docs/security-gateway.md) · [Accounts and sessions](docs/auth-integration.md) · [Alert levels](docs/alert-severity.md) · [Data rules](docs/regles-donnees.md)
