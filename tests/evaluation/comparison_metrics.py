@@ -1,6 +1,6 @@
-"""AG-51 preparation: offline comparison and paired latency aggregation.
+"""AG-51: offline comparison and paired latency aggregation.
 
-No campaign runner, no official output before validation. Inputs from the
+Offline only. Use --campaign for verified exports. Inputs from the
 same reviewed experiment only, with explicit identity metadata on each source.
 """
 from __future__ import annotations
@@ -120,7 +120,7 @@ def comparison_figure(rows: list[dict], level: str) -> str:
     names = {"blocking":"Blocage (%)", "false_positives":"Faux positifs (%)",
              "traceability":"Traçabilité (%)", "precision":"Précision (%)",
              "recall":"Rappel (%)", "latency_delta_median":"Surcoût médian (ms)"}
-    grid = {(r["metric"],r["configuration"]):r["value"] for r in rows if r["level"]==level}
+    grid = {(r["metric"],r["configuration"]):r for r in rows if r["level"]==level}
     def txt(x,y,v,weight="normal"):
         return f'<text x="{x}" y="{y}" font-size="16" font-family="Arial, sans-serif" font-weight="{weight}">{escape(str(v))}</text>'
     parts = [txt(20,30,f"Comparaison — niveau {level}","bold")]
@@ -132,17 +132,119 @@ def comparison_figure(rows: list[dict], level: str) -> str:
             parts.append(f'<rect x="10" y="{y-24}" width="940" height="35" fill="#eef2f6"/>')
         parts.append(txt(20,y,name))
         for i,c in enumerate(CONFIGS):
-            v=grid.get((metric,c),"NE")
-            parts.append(txt(345+i*220,y, f"{v:.2f}" if isinstance(v,(int,float)) else v))
+            cell = grid.get((metric, c), {"value": "NE"})
+            value = cell["value"]
+            if metric == "latency_delta_median":
+                label = f'{value:+.3f} ms (n={cell["pair_count"]})' if isinstance(value, (int,float)) else value
+            elif isinstance(value, (int,float)):
+                percent = f"{value:.2f}".rstrip("0").rstrip(".")
+                label = f'{cell["numerator"]}/{cell["denominator"]} ({percent} %)'
+            else:
+                label = value
+            parts.append(txt(305+i*220,y,label))
     parts.append(txt(20,365,"NE : non mesuré · NA : non applicable · ND : non défini"))
     return '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="390" viewBox="0 0 960 390"><rect width="960" height="390" fill="white"/>'+"".join(parts)+"</svg>"
 
 
+def campaign_sources(a: Path, b: Path, detection: Path, latency: Path) -> tuple:
+    """Read #78, #82 and #85 with a common experiment identity."""
+    import hashlib
+    import io
+
+    def read(path):
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+
+    meta = read(detection / "manifest.json")
+    times = read(latency)
+    if any(doc.get("status") != "campaign" for doc in (meta, times)):
+        raise ValueError("campaign inputs required")
+    if _identity(meta) != _identity(times):
+        raise ValueError("different experiment provenance")
+    if not times["rows"] or any(r["level"] != "A" for r in times["rows"]):
+        raise ValueError("expected level A paired latency from AG-40")
+
+    def checked_csv(path):
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != meta["csv_sha256"].get(path.name):
+            raise ValueError("CSV differs from AG-50 manifest")
+        return csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
+
+    protection = []
+    counts = ("blocked", "forbidden_submitted", "false_positives", "legitimate_submitted",
+              "forbidden_indeterminate", "legitimate_indeterminate")
+    for level, folder, name in (("A", a, "protection.csv"), ("B", b, "protection_b.csv")):
+        manifest, state = read(folder / "manifest.json"), read(folder / "status.json")
+        if state.get("status") != "complete" or state.get("level") != level or manifest.get("scope") != level:
+            raise ValueError("invalid campaign level or status")
+        if _identity({"identity": manifest}) != _identity(meta):
+            raise ValueError("different experiment provenance")
+        for row in checked_csv(folder / name):
+            if level == "B" and row["origin"] != "all":
+                continue
+            if row["level"] != level:
+                raise ValueError("incorrect protection level")
+            protection.append({**row, **{k: int(row[k]) for k in counts}})
+    required = {(c, l) for c in CONFIGS for l in ("A", "B")}
+    if {(r["configuration"], r["level"]) for r in protection} != required:
+        raise ValueError("missing protection rows")
+    metrics = []
+    for row in checked_csv(detection / "detection.csv"):
+        if row["rule"] not in ("", "ALL"):
+            continue
+        for key in ("numerator", "denominator", "unknown"):
+            row[key] = int(row[key])
+        if row["value"] not in ("NA", "NE", "ND"):
+            row["value"] = float(row["value"])
+        metrics.append(row)
+    if {(r["configuration"], r["level"], r["metric"], r["rule"]) for r in metrics} != {
+            (c, l, m, rule) for c, l in required for m, rule in
+            (("traceability", ""), ("precision", "ALL"), ("recall", "ALL"))}:
+        raise ValueError("incomplete detection table")
+    return ({"identity": meta["identity"], "rows": protection},
+            {"identity": meta["identity"], "rows": metrics}, times)
+
+
+def export_campaign(a: Path, b: Path, detection: Path, latency: Path, output: Path):
+    from tests.evaluation.figures import to_png
+    from tempfile import TemporaryDirectory
+    sources = campaign_sources(a, b, detection, latency)
+    rows = compare(*sources)
+    if output.exists() or output.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        raise ValueError("use a new output directory outside the checkout")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        stage = Path(temp)
+        fields = sorted(set().union(*(row.keys() for row in rows)))
+        with (stage / "comparaison.csv").open("x", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        svg = stage / "06_comparaison_configurations.svg"
+        panels = [comparison_figure(rows, level).split(">", 1)[1].removesuffix("</svg>")
+                  for level in ("A", "B")]
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="960" height="780" viewBox="0 0 960 780">'
+                       + panels[0] + '<g transform="translate(0 390)">' + panels[1] + '</g></svg>', encoding="utf-8")
+        if to_png(svg) is None:
+            raise RuntimeError("install PyMuPDF for the official PNG")
+        (stage / "manifest.json").write_text(json.dumps(
+            {"status": "campaign", "identity": sources[0]["identity"]}, indent=2), encoding="utf-8")
+        stage.rename(output)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--campaign", action="store_true")
+    parser.add_argument("--level-b", type=Path)
     for name in ("protection","detection","latency","output"):
         parser.add_argument(name,type=Path)
     args=parser.parse_args()
+    if args.campaign:
+        if args.level_b is None:
+            parser.error("--campaign requires --level-b")
+        export_campaign(args.protection, args.level_b, args.detection, args.latency, args.output)
+        return
+    if args.level_b is not None:
+        parser.error("--level-b requires --campaign")
     sources=[json.loads(getattr(args,n).read_text(encoding="utf-8")) for n in ("protection","detection","latency")]
     if any(s.get("status") != "development_only" for s in sources) or not args.output.name.startswith("development-"):
         raise ValueError("development only; official publication requires reviewed input adapter")
