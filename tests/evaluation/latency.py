@@ -31,13 +31,31 @@ For each call and configuration, the CSV gives:
   of the decision alone, without the tool and the SQLite write);
 * where the numbers come from: commit, Python version, machine, date.
 
-These numbers are provisional: run the script again after AG-30, AG-31 and
-AG-73 change the gateway.
+The saved numbers were measured after AG-30, AG-31 and AG-73. Run the script
+again if the gateway changes, and only compare runs made on the same machine
+under the same load: the times depend on the state of the computer.
 
 Run it (results in results/metrics/latency.csv):
 
     python -m tests.evaluation.latency
     python -m tests.evaluation.latency --repetitions 200
+
+For the comparison table (AG-51), ``--pairs`` also saves every time in a JSON
+file, one row per configuration and repetition. Rows with the same ``pair_id``
+come from the same repetition of the same call. ``homologous`` is true only if
+the configuration did the same work as ``no_protection``: an authorized call
+that shows the same thing. A refused call or a filtered list is saved but not
+comparable, so it does not count in the additional latency.
+
+For the official campaign, on the frozen commit, with the files outside the
+repository so that it stays clean:
+
+    python -m tests.evaluation.latency --manifest ../manifest.json
+        --campaign-id NAME --machine-id NAME
+        --output ../latency.csv --pairs ../latency_pairs.json
+
+(one single command). The names must be the same as in the other results of
+the campaign. Without a manifest, the pairs are marked ``development_only``.
 
 Nothing is written to data/: the database is a temporary file, deleted at the
 end. No LLM is needed.
@@ -46,6 +64,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import platform
 import sqlite3
 import statistics
@@ -96,6 +115,9 @@ CSV_COLUMNS = (
     "p95_ms", "max_ms", "decision_mean_ms",
     "commit", "python", "machine", "run_at",
 )
+
+# What the results of one campaign must have in common (AG-51).
+PINNED = ("dataset_sha256", "protocol_sha256", "fixtures_sha256", "code_sha")
 
 # Temporary database of the current run (set by temporary_backend).
 _DB_PATH: Path | None = None
@@ -260,7 +282,53 @@ def provenance() -> dict:
     }
 
 
-def measure(repetitions: int = DEFAULT_REPETITIONS) -> list[dict]:
+def campaign_identity(manifest: dict, campaign_id: str, machine_id: str) -> dict:
+    """Identity of the frozen campaign. Refuses another commit or a modified copy."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    identity = {**{key: manifest.get(key) for key in PINNED},
+                "campaign_id": campaign_id, "machine_id": machine_id}
+    missing = [key for key, value in identity.items() if not isinstance(value, str) or not value.strip()]
+    if missing:
+        raise ValueError(f"missing campaign identity: {', '.join(missing)}")
+    if git("rev-parse", "HEAD") != identity["code_sha"]:
+        raise ValueError("this is not the frozen commit of the manifest")
+    if git("status", "--porcelain"):
+        raise ValueError("the working copy is modified: the frozen code must be measured")
+    return identity
+
+
+def pair_rows(name: str, measured: dict[str, dict]) -> list[dict]:
+    """Every time of one call. The same pair_id means the same repetition."""
+    (reference,) = measured["no_protection"]["outcomes"]
+    rows = []
+    for configuration in CONFIGURATIONS:
+        (outcome,) = measured[configuration]["outcomes"]
+        homologous = outcome[0] == "ALLOW" and outcome == reference
+        for i, duration in enumerate(measured[configuration]["totals"]):
+            rows.append({
+                "pair_id": f"{name}-{i:04d}", "configuration": configuration, "level": "A",
+                "duration_ms": duration,
+                "successful": True,       # a tool failure stops the whole script
+                "homologous": homologous,
+            })
+    return rows
+
+
+def write_pairs(rows: list[dict], path: Path, identity: dict | None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {
+        "status": "campaign" if identity else "development_only",
+        "identity": identity or {key: "development" for key in (*PINNED, "campaign_id", "machine_id")},
+        "rows": rows,
+    }
+    path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+
+
+def measure(repetitions: int = DEFAULT_REPETITIONS, pairs: list[dict] | None = None) -> list[dict]:
+    """One summary row per call and configuration; every time is added to ``pairs``."""
     rows = []
     origin = provenance()
     with temporary_backend():
@@ -271,6 +339,8 @@ def measure(repetitions: int = DEFAULT_REPETITIONS) -> list[dict]:
                 if configuration == "agentguard" and row["decision"] != expected:
                     raise RuntimeError(f"{name}: AgentGuard gave {row['decision']}, expected {expected}")
                 rows.append(row)
+            if pairs is not None:
+                pairs.extend(pair_rows(name, measured))
     return rows
 
 
@@ -286,15 +356,32 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repetitions", type=int, default=DEFAULT_REPETITIONS)
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--pairs", type=Path, help="JSON file with every time, for AG-51")
+    parser.add_argument("--manifest", type=Path, help="manifest of the frozen campaign")
+    parser.add_argument("--campaign-id", default="")
+    parser.add_argument("--machine-id", default="")
     args = parser.parse_args(argv)
     if args.repetitions < 2:
         parser.error("--repetitions must be at least 2")
 
-    rows = measure(args.repetitions)
+    identity = None
+    if args.manifest:
+        if args.pairs is None:
+            parser.error("--manifest needs --pairs")
+        if any(path.resolve().is_relative_to(ROOT) for path in (args.output, args.pairs)):
+            parser.error("with --manifest, save --output and --pairs outside the repository")
+        # utf-8-sig: PowerShell may add an invisible mark at the start of the file.
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8-sig"))
+        identity = campaign_identity(manifest, args.campaign_id, args.machine_id)   # before any measure
+
+    pairs: list[dict] = []
+    rows = measure(args.repetitions, pairs)
     write_csv(rows, args.output)
+    if args.pairs:
+        write_pairs(pairs, args.pairs, identity)
     first = rows[0]
     print(f"Commit {first['commit']}, Python {first['python']}, {first['machine']}")
-    print(f"{args.repetitions} repetitions per call (provisional numbers)\n")
+    print(f"{args.repetitions} repetitions per call\n")
     print(f"{'call':<25}{'configuration':<18}{'decision':<9}{'restricted':<11}"
           f"{'mean (ms)':>10}{'std (ms)':>10}{'decision (ms)':>15}")
     for row in rows:
