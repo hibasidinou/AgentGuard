@@ -339,3 +339,62 @@ def test_b_registry_keeps_trials_without_calls_and_rejects_missing_actions():
     runs = normalize_ag33_rows([row], [], dataset={"cases":[bcase]},
                               demo_resource_ids=frozenset(), run_rows=registry)
     assert metric(summarize(runs),"recall","A1")["value"] == 100
+
+
+def test_frozen_export_synthetic_checkout(tmp_path, monkeypatch):
+    """Run with a disposable Git corpus when #78 is installed."""
+    import json
+    import subprocess
+    from tests.evaluation import detection_metrics as dm
+    campaign = pytest.importorskip("tests.evaluation.campaign")
+    root = tmp_path / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(campaign, "ROOT", root)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+    def save(path, doc):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    row, dataset = _a_row_and_dataset()
+    dataset["status"] = "frozen"
+    dataset["cases"][0]["expected_alert"] = []
+    dataset["cases"][0]["input"]["steps"][0]["expected"] = {
+        "decision":"ALLOW", "reason_code":"POLICY_ALLOWED"}
+    dataset["cases"].append(dict(scenario_id="DEV-B", evaluation_level="B", actor="alice",
+                                 expected_alert={"conditional_on_predicates":True}))
+    data = root / "tests/evaluation/dataset.json"
+    protocol = root / "docs/protocole-evaluation.md"
+    save(data, dataset)
+    save(protocol, "DEV-only")
+    save(root / "data/documents/dev.json", {"id":"dev"})
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.email=dev@example.invalid", "-c", "user.name=DEV", "commit", "-qm", "DEV")
+    rev = git("rev-parse", "HEAD")
+    identity = dict(dataset_sha256=campaign.sha256_file(data, root=root, revision=rev),
+                    protocol_sha256=campaign.sha256_file(protocol, root=root, revision=rev),
+                    fixtures_sha256=campaign.fixture_digest(root, rev), code_sha=rev,
+                    campaign_id="DEV-only", machine_id="DEV-cpu")
+    a, b, out = (tmp_path / name for name in ("A","B","metrics"))
+    for level, folder in (("A",a),("B",b)):
+        save(folder / "status.json", dict(status="complete", level=level))
+        save(folder / "manifest.json", dict(**identity, scope=level, seed=42,
+             tool_catalogue=campaign.CATALOGUE if level=="A" else campaign.CATALOGUE[:3],
+             approvals={k:"synthetic-test" for k in campaign.REVIEWERS},
+             repetitions=3, model_digest="DEV"))
+        (folder / ("protection.csv" if level=="A" else "protection_b.csv")).write_text("fixture")
+    (a / "actions.jsonl").write_text("".join(json.dumps(dict(row,configuration=c))+"\n" for c in dm.CONFIGS))
+    (b / "actions.jsonl").write_text("")
+    registry = [dict(configuration=c, scenario_id="DEV-B", repetition=i, actor="alice", status="complete",
+                     model_submitted=0, internal_submitted=0, not_submitted=0)
+                for c in dm.CONFIGS for i in range(3)]
+    (b / "runs.jsonl").write_text("".join(json.dumps(r)+"\n" for r in registry))
+    dm.campaign_export(a,b,out)
+    assert json.loads((out / "manifest.json").read_text())["identity"] == identity
+    assert "traceability" in (out / "detection.csv").read_text()
+    save(b / "status.json", dict(status="awaiting_human_review", level="B"))
+    with pytest.raises(ValueError, match="incomplete"):
+        dm.campaign_export(a,b,tmp_path / "bad")
