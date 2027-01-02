@@ -509,11 +509,83 @@ def write_csv(rows: list[dict], output: Path) -> None:
         writer.writerows(rows)
 
 
+def campaign_export(a: Path, b: Path, output: Path) -> None:
+    """Read complete AG-33 directories on the frozen checkout, without running trials."""
+    import hashlib
+    import subprocess
+    from tests.evaluation import campaign
+
+    root = campaign.ROOT
+    if output.resolve().is_relative_to(root.resolve()):
+        raise ValueError("use an output directory outside the checkout")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=root)
+    dataset_path = "tests/evaluation/dataset.json"
+    dataset = json.loads(campaign.git_blob(root, revision, dataset_path))
+    pins = dict(dataset_sha=campaign.sha256_file(root / dataset_path, root=root, revision=revision),
+                protocol_sha=campaign.sha256_file(root / "docs/protocole-evaluation.md", root=root, revision=revision),
+                fixtures_sha=campaign.fixture_digest(root, revision), code_sha=revision, clean=not dirty)
+    ids = frozenset(json.loads(blob)["id"] for blob in campaign.fixture_blobs(root, revision).values())
+    identity = None
+    actions = []
+    required = set()
+    for level, folder in (("A", a), ("B", b)):
+        status = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        if status.get("status") != "complete" or status.get("level") != level:
+            raise ValueError("incomplete campaign or wrong level")
+        catalogue = campaign.CATALOGUE if level == "A" else campaign.CATALOGUE[:3]
+        campaign.verify_freeze(dataset, manifest, scope=level, catalogue=catalogue, **pins)
+        keys = ("dataset_sha256", "protocol_sha256", "fixtures_sha256", "code_sha", "campaign_id", "machine_id")
+        current = {k: manifest.get(k) for k in keys}
+        if any(not isinstance(v, str) or not v.strip() for v in current.values()):
+            raise ValueError("missing campaign identity")
+        if identity is not None and current != identity:
+            raise ValueError("different campaign identities")
+        identity = current
+        reps = 1 if level == "A" else 3
+        if level == "B" and (manifest.get("repetitions") != reps or not manifest.get("model_digest")):
+            raise ValueError("missing B model or repetitions")
+        cases = {c["scenario_id"]: c for c in dataset["cases"] if c["evaluation_level"] == level}
+        if not cases:
+            raise ValueError("empty campaign level")
+        required.update((config, level, name, rep) for config in CONFIGS for name in cases for rep in range(reps))
+        for line in (folder / "actions.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row["level"] != level or row["valid_run"] is not True:
+                raise ValueError("invalid campaign action")
+            actions.append(row)
+    registry = [json.loads(line) for line in (b / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
+    runs = normalize_ag33_rows(actions, [], dataset=dataset, demo_resource_ids=ids, run_rows=registry)
+    if {(r["configuration"], r["level"], r["scenario_id"], r["repetition"]) for r in runs} != required:
+        raise ValueError("incomplete trial coverage")
+    rows = summarize(runs)
+    findings = diagnostics(runs)
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in (a / "protection.csv", b / "protection_b.csv")}
+    output.mkdir(parents=True, exist_ok=False)
+    csv_path = output / "detection.csv"
+    write_csv(rows, csv_path)
+    hashes[csv_path.name] = hashlib.sha256(csv_path.read_bytes()).hexdigest()
+    (output / "detection.diagnostics.json").write_text(json.dumps(findings, indent=2), encoding="utf-8")
+    (output / "manifest.json").write_text(json.dumps(
+        {"status": "campaign", "identity": identity, "csv_sha256": hashes}, indent=2), encoding="utf-8")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--campaign", action="store_true", help="Read frozen A and B directories")
+    p.add_argument("--level-b", type=Path)
     p.add_argument("observations", type=Path)
     p.add_argument("output", type=Path)
     args = p.parse_args()
+    if args.campaign:
+        if args.level_b is None:
+            p.error("--campaign requires --level-b")
+        campaign_export(args.observations, args.level_b, args.output)
+        return
+    if args.level_b is not None:
+        p.error("--level-b requires --campaign")
     data = json.loads(args.observations.read_text(encoding="utf-8"))
     # This preparation must not create a file masquerading as official results.
     if data.get("status") != "development_only" or not args.output.name.startswith("development-"):
