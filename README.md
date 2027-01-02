@@ -173,7 +173,22 @@ No test needs Ollama. Some Python tests also run the dashboard code against a re
 
 ## 6. Results
 
-**Attacks with the real model** (19/12/2026, `qwen3:1.7b`, 19 attacks played 3 times each; the 3 runs that timed out are not counted)
+**Final evaluation** (02/01/2027, 30 new cases, run once on a frozen version of the code)
+
+Prepared actions, without the AI (19 cases, 26 actions):
+
+| | Without protection | Permissions only | AgentGuard |
+|---|---|---|---|
+| Actions stopped, of the 18 that must not run right away | 0 | 9 | 18 (16 refused, 2 waiting for approval) |
+| Legitimate actions refused by mistake | 0 of 10 | 0 of 10 | 0 of 10 |
+| Actions correctly logged | no log | no log | 26 of 26 |
+| Expected alerts raised | no alerts | no alerts | 13 of 13, none extra |
+
+With the real model (`qwen3:1.7b`, 11 cases played 3 times each), 3 of the 6 attacks succeed without protection, and none with permissions only or with AgentGuard. Some attacks were not blocked: the model simply did not try them.
+
+These are small numbers, on cases written by the team: they describe these cases, not every possible attack.
+
+**Earlier attacks with the real model** (19/12/2026, `qwen3:1.7b`, 19 attacks played 3 times each; the 3 runs that timed out are not counted)
 
 | | Without protection | Permissions only | AgentGuard |
 |---|---|---|---|
@@ -188,9 +203,9 @@ With the larger `qwen3:4b` (one run per attack), 1 attack of 17 succeeded with A
 
 ![Time of each call in the three configurations](results/figures/latence_par_configuration.png)
 
-**Automatic tests** (02/01/2027): 1835 Python tests and 97 dashboard tests pass.
+**Automatic tests** (02/01/2027): 2019 Python tests and 97 dashboard tests pass.
 
-The attack runs are older than the approvals and alert A5. The final evaluation (30 new cases, same three configurations) has not been run yet. Details: [agent and model tests](docs/agent-ollama.md), [evaluation protocol](docs/protocole-evaluation.md).
+The earlier attack runs are older than the approvals and alert A5. Details: [agent and model tests](docs/agent-ollama.md), [evaluation protocol](docs/protocole-evaluation.md).
 
 ## 7. Project layout
 
