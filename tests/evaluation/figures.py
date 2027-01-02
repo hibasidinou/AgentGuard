@@ -96,7 +96,8 @@ def latency_figure(rows: list[dict]) -> str:
         body.append(text(lx + 18, legend_y, CONFIG_LABELS[config], 12))
         lx += 175
     commit = rows[0].get("commit", "")
-    body.append(text(left + width, legend_y, f"Mesure provisoire, commit {commit}", 11, "end", fill="#666"))
+    day = "/".join(reversed(rows[0].get("run_at", "")[:10].split("-")))   # 2026-12-31 -> 31/12/2026
+    body.append(text(left + width, legend_y, f"Mesure du {day}, commit {commit}", 11, "end", fill="#666"))
     return svg(left + width + 90, height, body)
 
 

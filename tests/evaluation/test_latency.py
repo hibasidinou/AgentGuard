@@ -1,5 +1,7 @@
 """Quick checks of the latency script (AG-40), with few repetitions."""
 import csv
+import json
+import subprocess
 
 import pytest
 
@@ -72,3 +74,51 @@ def test_the_script_leaves_no_store_or_events_behind(tmp_path):
     assert audit._STORE is None
     assert latency._DB_PATH is None
     assert audit.recent_events() == []
+
+
+# --- pairs for the comparison table (AG-51) ---
+
+MANIFEST = {key: f"value-{key}" for key in latency.PINNED}
+
+
+def test_the_pairs_join_the_configurations_repetition_by_repetition(tmp_path):
+    pairs = tmp_path / "pairs.json"
+    latency.main(["--repetitions", "3", "--output", str(tmp_path / "latency.csv"), "--pairs", str(pairs)])
+    saved = json.loads(pairs.read_text(encoding="utf-8"))
+    assert saved["status"] == "development_only"
+    rows = {(row["pair_id"], row["configuration"]): row for row in saved["rows"]}
+    assert len(rows) == len(saved["rows"]) == len(latency.CALLS) * len(latency.CONFIGURATIONS) * 3
+    for pair_id in {pair for pair, _ in rows}:
+        assert all(rows[(pair_id, c)]["duration_ms"] > 0 for c in latency.CONFIGURATIONS)
+    # Same work in the three configurations only for the two authorized reads.
+    comparable = {pair.rsplit("-", 1)[0] for (pair, c), row in rows.items()
+                  if c == "agentguard" and row["homologous"]}
+    assert comparable == {"read_public", "read_restricted_manager"}
+
+
+def fake_git(monkeypatch, head, status=""):
+    def run_git(command, **_):
+        return subprocess.CompletedProcess(command, 0, stdout=head if "rev-parse" in command else status)
+    monkeypatch.setattr(latency.subprocess, "run", run_git)
+
+
+def test_the_campaign_identity_comes_from_the_manifest(monkeypatch):
+    fake_git(monkeypatch, MANIFEST["code_sha"])
+    identity = latency.campaign_identity(MANIFEST, "campaign", "machine")
+    assert identity == {**MANIFEST, "campaign_id": "campaign", "machine_id": "machine"}
+
+
+@pytest.mark.parametrize("head, status, machine, message", [
+    ("another-commit", "", "machine", "not the frozen commit"),
+    (MANIFEST["code_sha"], " M backend/main.py", "machine", "modified"),
+    (MANIFEST["code_sha"], "", "", "machine_id"),
+])
+def test_a_wrong_campaign_is_refused(monkeypatch, head, status, machine, message):
+    fake_git(monkeypatch, head, status)
+    with pytest.raises(ValueError, match=message):
+        latency.campaign_identity(MANIFEST, "campaign", machine)
+
+
+def test_campaign_files_must_stay_outside_the_repository(tmp_path):
+    with pytest.raises(SystemExit):
+        latency.main(["--manifest", str(tmp_path / "manifest.json"), "--pairs", str(tmp_path / "pairs.json")])
